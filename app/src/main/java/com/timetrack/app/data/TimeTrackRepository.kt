@@ -2,9 +2,17 @@ package com.timetrack.app.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+
+data class TimerChange(
+    val before: Session?,
+    val after: Session?,
+    val ended: Session?,
+    val completed: Pair<Todo, Long>? = null,
+)
 
 /**
  * Single entry point for all tracking operations.
@@ -24,122 +32,187 @@ class TimeTrackRepository(
 
     fun observeRecentTasks(limit: Int = 12): Flow<List<Task>> = dao.observeRecentTasks(limit)
 
-    /** Creates the task if the name is new, then starts tracking it immediately. */
-    suspend fun startNewTask(rawName: String): Long {
-        val name = rawName.trim()
-        require(name.isNotEmpty()) { "任务名不能为空" }
-        return db.withTransaction {
-            val stamp = clock()
-            dao.closeRunningSessions(stamp)
-            val existing = dao.findTaskByName(name)
-            val taskId = if (existing != null) {
-                dao.updateTask(existing.copy(archived = false, lastUsedAt = stamp))
-                existing.id
-            } else {
-                dao.insertTask(
-                    Task(
-                        name = name,
-                        colorArgb = colorFor(name),
-                        createdAt = stamp,
-                        lastUsedAt = stamp,
-                    )
-                )
-            }
-            dao.insertSession(Session(taskId = taskId, startTime = stamp))
-        }
+    fun observeTodoTime(): Flow<Map<Long, Long>> = dao.observeTodoMillis().map { rows ->
+        rows.associate { it.todoId to it.millis }
     }
 
-    /**
-     * Switches to an existing task, closing the running one first.
-     *
-     * Reports whether anything started, because the launcher shortcuts call this
-     * with an id from a menu that may be out of date. Claiming "started" when
-     * nothing did would be a lie the user cannot see through.
-     */
-    suspend fun startExistingTask(taskId: Long): Boolean = db.withTransaction {
-        val task = dao.getTask(taskId) ?: return@withTransaction false
-        val stamp = clock()
-        dao.closeRunningSessions(stamp)
-        // An archived task can be started again from a shortcut; doing so brings
-        // it back into the picker rather than tracking something invisible.
-        dao.updateTask(task.copy(lastUsedAt = stamp, archived = false))
-        dao.insertSession(Session(taskId = taskId, startTime = stamp))
+    fun observeRecords(from: LocalDate, until: LocalDate): Flow<List<SessionWithTask>> =
+        dao.observeOverlapping(startOfDay(from), startOfDay(until))
+
+    fun dayFrom(rows: List<SessionWithTask>, day: LocalDate, now: Long): DayStat {
+        val start = startOfDay(day)
+        val end = startOfDay(day.plusDays(1))
+        val slices = StatsCalculator.aggregate(rows, start, end, now)
+        return DayStat(start, slices.sumOf { it.millis },
+            StatsCalculator.contributingIntervals(rows, start, end, now), slices)
+    }
+
+    fun reviewFrom(rows: List<SessionWithTask>, window: ReviewWindow, now: Long): ReviewData {
+        fun slices(span: DateSpan, cutoff: Long = startOfDay(span.until)) =
+            StatsCalculator.aggregate(rows, startOfDay(span.start), cutoff, now)
+
+        val current = slices(window.current)
+        val previous = window.previous
+        val beforeEnd = if (window.compareThroughCurrentTime) {
+            val local = Instant.ofEpochMilli(now).atZone(zone)
+            previous.until.minusDays(1).atTime(local.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+        } else startOfDay(previous.until)
+        val categories = rows.associate { it.taskId to it.category.ifBlank { "未分类" } }
+        val start = startOfDay(window.current.start)
+        val end = minOf(now, startOfDay(window.current.until))
+        val matching = rows.filter { it.startTime < end && (it.endTime ?: now) > start }
+        val totals = current.groupBy { categories[it.taskId] ?: "未分类" }.map { (name, tasks) ->
+            name to tasks.sumOf { it.millis }
+        }.sortedByDescending { it.second }
+        val series = distributeByDay(matching, window.current, now)
+        return ReviewData(window, current, slices(previous, beforeEnd), matching, series, totals)
+    }
+
+    private fun distributeByDay(rows: List<SessionWithTask>, span: DateSpan, now: Long): List<Pair<LocalDate, Long>> {
+        val bucketDays = ((span.days + 365) / 366).coerceAtLeast(1)
+        val totals = LongArray(((span.days + bucketDays - 1) / bucketDays).toInt())
+        val end = minOf(now, startOfDay(span.until))
+        val start = startOfDay(span.start)
+        for (row in rows) {
+            var cursor = maxOf(start, row.startTime)
+            val stop = minOf(end, row.endTime ?: now)
+            while (cursor < stop) {
+                val date = localDayOf(cursor)
+                val index = (java.time.temporal.ChronoUnit.DAYS.between(span.start, date) / bucketDays).toInt()
+                val limit = minOf(stop, startOfDay(span.start.plusDays((index + 1) * bucketDays)))
+                totals[index] += limit - cursor
+                cursor = limit
+            }
+        }
+        return totals.mapIndexed { index, millis -> span.start.plusDays(index * bucketDays) to millis }
+    }
+
+    suspend fun changeTimer(name: String? = null, id: Long? = null, agoMinutes: Int = 0, todoId: Long? = null): TimerChange? =
+        db.withTransaction {
+            val now = clock()
+            require(agoMinutes in 0..1440)
+            if (todoId != null) require(db.todoDao().get(todoId) != null) { "待办已不存在" }
+            val existing = if (id != null) {
+                dao.getTask(id) ?: error("任务已不存在")
+            } else {
+                val title = requireNotNull(name).trim()
+                require(title.isNotEmpty()) { "请输入任务名称" }
+                dao.findTaskByName(title) ?: Task(
+                    name = title, colorArgb = colorFor(title), createdAt = now, lastUsedAt = now,
+                ).let { it.copy(id = dao.insertTask(it)) }
+            }
+            val before = dao.getRunningSession()
+            if (before?.taskId == existing.id && before.todoId == todoId) return@withTransaction null
+            val start = now - agoMinutes * 60_000L
+            if (agoMinutes > 0) {
+                val conflict = dao.getSessionsOverlapping(start, now).firstOrNull { it.endTime != null }
+                require(conflict == null) { "与「${conflict?.taskName}」的记录重叠" }
+                require(before == null || start >= before.startTime) { "所选时间早于当前任务开始时间" }
+            }
+            dao.closeRunningSessions(start)
+            dao.updateTask(existing.copy(lastUsedAt = now, archived = false))
+            val open = Session(taskId = existing.id, startTime = start, todoId = todoId)
+            TimerChange(before, open.copy(id = dao.insertSession(open)),
+                before?.copy(endTime = start.coerceAtLeast(before.startTime)))
+        }
+
+    suspend fun endTimer(agoMinutes: Int = 0, completeTodo: Boolean = false): TimerChange? = db.withTransaction {
+        val open = dao.getRunningSession() ?: return@withTransaction null
+        val end = clock() - agoMinutes * 60_000L
+        require(agoMinutes == 0 || end > open.startTime) { "结束时间必须晚于开始时间" }
+        val closed = open.copy(endTime = end.coerceAtLeast(open.startTime))
+        dao.updateSession(closed)
+        val todo = if (completeTodo) open.todoId?.let { db.todoDao().get(it) } else null
+        val completion = todo?.takeIf { it.doneAt == null }?.let {
+            val stamp = clock()
+            db.todoDao().setDoneAt(it.id, stamp)
+            it to stamp
+        }
+        TimerChange(open, null, closed, completion)
+    }
+
+    suspend fun undoTimer(change: TimerChange): Boolean = db.withTransaction {
+        if (dao.getRunningSession() != change.after ||
+            change.ended?.let { dao.getSession(it.id) != it } == true
+        ) return@withTransaction false
+        change.completed?.let { (todo, stamp) ->
+            if (db.todoDao().get(todo.id)?.doneAt != stamp) return@withTransaction false
+            db.todoDao().setDoneAt(todo.id, todo.doneAt)
+        }
+        change.after?.let { dao.deleteSession(it.id) }
+        change.before?.let { dao.updateSession(it) }
         true
     }
 
+    suspend fun deleteWithUndo(sessionId: Long): Session? = db.withTransaction {
+        val row = dao.getSession(sessionId) ?: return@withTransaction null
+        dao.deleteSession(sessionId)
+        row
+    }
+
+    suspend fun restoreSession(row: Session): Boolean = db.withTransaction {
+        if (dao.getTask(row.taskId) == null || dao.getSession(row.id) != null ||
+            (row.endTime == null && dao.getRunningSession() != null)
+        ) return@withTransaction false
+        dao.insertSession(row)
+        true
+    }
+
+    suspend fun updateAppearance(id: Long, pin: Boolean, category: String, tags: String, symbol: String, color: Int, goal: Int) =
+        db.withTransaction {
+            val task = dao.getTask(id) ?: return@withTransaction
+            dao.updateTask(task.copy(
+                pinnedAt = if (pin) task.pinnedAt.takeIf { it > 0 } ?: clock() else 0,
+                category = category.trim(), tags = tags.split(',', '，').map(String::trim).filter(String::isNotBlank).distinct().joinToString(", "),
+                symbol = symbol, colorArgb = color, dailyGoalMinutes = goal,
+            ))
+        }
+
+    fun wallTime(millis: Long) = WallTime(localDayOf(millis), SessionTimes.minutesOf(millis, zone))
+
+    fun preview(edit: SessionEdit, start: Long?, end: Long?): SessionSpan? =
+        SessionTimes.resolve(edit, zone, start, end)
+
+    suspend fun editRecord(id: Long, edit: SessionEdit, openEnd: Long?) = db.withTransaction {
+        val old = dao.getSession(id) ?: error("这段记录已不存在")
+        val end = old.endTime ?: openEnd
+        val span = preview(edit, old.startTime, end) ?: error("结束时间必须晚于开始时间")
+        val revised = old.copy(startTime = span.startTime, endTime = span.endTime)
+        if (revised != old) {
+            validateSpan(span, id)
+            dao.updateSession(revised)
+        }
+    }
+
+    suspend fun addRecord(name: String, edit: SessionEdit, taskId: Long? = null) = db.withTransaction {
+        val span = preview(edit, null, null) ?: error("结束时间必须晚于开始时间")
+        validateSpan(span, null)
+        val title = name.trim()
+        val existing = if (taskId != null) dao.getTask(taskId) ?: error("任务已不存在") else dao.findTaskByName(title)
+        require(existing != null || title.isNotEmpty()) { "请输入任务名称" }
+        val now = clock()
+        val id = existing?.id ?: dao.insertTask(Task(name = title, colorArgb = colorFor(title), createdAt = now, lastUsedAt = now))
+        dao.insertSession(Session(taskId = id, startTime = span.startTime, endTime = span.endTime))
+    }
+
+    private suspend fun validateSpan(span: SessionSpan, exclude: Long?) {
+        require(span.endTime <= clock()) { "不能记录未来时间" }
+        val conflict = dao.getSessionsOverlapping(span.startTime, span.endTime).firstOrNull {
+            it.id != exclude && (it.endTime ?: clock()) > maxOf(it.startTime, span.startTime)
+        }
+        require(conflict == null) {
+            "与「${conflict?.taskName}」的记录（${conflict?.let { com.timetrack.app.util.Fmt.dateTime(it.startTime, zone) }} 开始）重叠"
+        }
+    }
+
     /** Stops tracking and returns the finished duration in millis, or null if nothing ran. */
-    suspend fun stopRunning(): Long? = db.withTransaction {
+    suspend fun stopRunning(expectedId: Long? = null): Long? = db.withTransaction {
         val running = dao.getRunningSession() ?: return@withTransaction null
+        if (expectedId != null && running.id != expectedId) return@withTransaction null
         // Guard against a clock that moved backwards (NTP correction / timezone edit).
         val stamp = clock().coerceAtLeast(running.startTime)
         dao.closeRunningSessions(stamp)
         stamp - running.startTime
-    }
-
-    /**
-     * Totals for the half-open window `[since, untilExclusive)`.
-     *
-     * The same aggregation the day view uses, only widened: the overlap query
-     * already takes arbitrary bounds, so a week or a month needs no new SQL and
-     * inherits the midnight-splitting rule for free. An interval spanning New
-     * Year is therefore split between the two weeks, not attributed to one.
-     */
-    suspend fun rangeStat(since: LocalDate, untilExclusive: LocalDate): RangeStat {
-        val windowStart = startOfDay(since)
-        val windowEnd = startOfDay(untilExclusive)
-        val now = clock()
-        val sessions = dao.getSessionsOverlapping(windowStart, windowEnd)
-        val slices = StatsCalculator.aggregate(
-            sessions = sessions,
-            windowStart = windowStart,
-            windowEnd = windowEnd,
-            now = now,
-        )
-        return RangeStat(
-            start = since,
-            endInclusive = untilExclusive.minusDays(1),
-            totalMillis = slices.sumOf { it.millis },
-            intervalCount = StatsCalculator.contributingIntervals(
-                sessions = sessions,
-                windowStart = windowStart,
-                windowEnd = windowEnd,
-                now = now,
-            ),
-            slices = slices,
-        )
-    }
-
-    /** A period's totals beside the figures for the period immediately before it. */
-    suspend fun periodComparison(mode: StatsMode, day: LocalDate): PeriodComparison {
-        val (currentStart, currentUntil) = StatsPeriod.bounds(mode, day)
-        val (previousStart, previousUntil) = StatsPeriod.previousBounds(mode, day)
-        val current = rangeStat(currentStart, currentUntil)
-        val previous = rangeStat(previousStart, previousUntil)
-        return PeriodComparison(
-            currentStart = currentStart,
-            currentEndInclusive = StatsPeriod.lastDayInclusive(currentUntil),
-            previousStart = previousStart,
-            previousEndInclusive = StatsPeriod.lastDayInclusive(previousUntil),
-            currentTotalMillis = current.totalMillis,
-            previousTotalMillis = previous.totalMillis,
-            rows = StatsCalculator.compare(current.slices, previous.slices),
-        )
-    }
-
-    /**
-     * Totals for one local day.
-     *
-     * An interval that crosses midnight contributes only its overlapping part,
-     * so `23:30 -> 00:30` adds 30 minutes to each of the two days.
-     */
-    suspend fun dayStat(date: LocalDate): DayStat {
-        val stat = rangeStat(date, date.plusDays(1))
-        return DayStat(
-            dayStart = startOfDay(date),
-            totalMillis = stat.totalMillis,
-            intervalCount = stat.intervalCount,
-            slices = stat.slices,
-        )
     }
 
     suspend fun exportRows(range: ExportRange): List<ExportRow> {
@@ -193,92 +266,7 @@ class TimeTrackRepository(
             until = startOfDay(date.plusDays(1)),
         )
 
-    /**
-     * Rewrites one interval from the wall-clock times the user typed on [day].
-     *
-     * Giving a still-running interval an end time is the common case: forgetting
-     * to press stop used to be unfixable. Retiming never clears an end time, so
-     * the "at most one running interval" rule that [startNewTask] maintains
-     * cannot be broken from this path.
-     *
-     * Throws when the two times are identical; there is no honest duration to
-     * invent for that input.
-     */
-    suspend fun retimeSession(sessionId: Long, day: LocalDate, startMinutes: Int, endMinutes: Int) {
-        val span = spanFor(day, startMinutes, endMinutes)
-        val session = dao.getSession(sessionId) ?: return
-        dao.updateSession(session.copy(startTime = span.startTime, endTime = span.endTime))
-    }
-
-    suspend fun deleteSession(sessionId: Long) = dao.deleteSession(sessionId)
-
-    /**
-     * Wall-clock times to millisecond bounds, in this repository's zone.
-     *
-     * The zone is applied here and nowhere else, so the UI never has to know
-     * which one is in force, and [SessionTimes] stays a pure date function.
-     */
-    fun spanFor(day: LocalDate, startMinutes: Int, endMinutes: Int): SessionSpan =
-        SessionTimes.spanOf(day, startMinutes, endMinutes, zone)
-            ?: throw IllegalArgumentException("结束时间不能和开始时间相同")
-
-    /**
-     * Millis between two times of day, resolved in this repository's zone, or
-     * null when the two are identical.
-     *
-     * The editor previews this instead of subtracting clock times, so what it
-     * shows is exactly what saving will store — including on the 23- and 25-hour
-     * days, where a wall-clock subtraction is simply wrong.
-     */
-    fun lengthOf(day: LocalDate, startMinutes: Int, endMinutes: Int): Long? =
-        SessionTimes.spanOf(day, startMinutes, endMinutes, zone)?.let { it.endTime - it.startTime }
-
-    /** Minutes since midnight, for pre-filling the editor's fields. */
-    fun minutesOf(millis: Long): Int = SessionTimes.minutesOf(millis, zone)
-
-    /**
-     * The local day an instant falls on.
-     *
-     * The editor anchors a session on *its own* day rather than the day being
-     * viewed: an interval spanning midnight appears on two days, and anchoring
-     * on the viewed one would shift the interval by a day on the next save.
-     */
     fun localDayOf(millis: Long): LocalDate = SessionTimes.dayOf(millis, zone)
-
-    fun nowMinutes(): Int = minutesOf(clock())
-
-    /**
-     * Backfills an interval that was never tracked.
-     *
-     * Deliberately does not touch the running session: recording something from
-     * earlier must not stop whatever is being timed right now. The interval is
-     * inserted closed, so it cannot become a second running row either.
-     */
-    suspend fun addManualSession(
-        rawName: String,
-        day: LocalDate,
-        startMinutes: Int,
-        endMinutes: Int,
-    ): Long {
-        val span = spanFor(day, startMinutes, endMinutes)
-        return db.withTransaction {
-            val name = rawName.trim()
-            require(name.isNotEmpty()) { "任务名不能为空" }
-            val stamp = clock()
-            val existing = dao.findTaskByName(name)
-            val taskId = if (existing != null) {
-                dao.updateTask(existing.copy(archived = false, lastUsedAt = stamp))
-                existing.id
-            } else {
-                dao.insertTask(
-                    Task(name = name, colorArgb = colorFor(name), createdAt = stamp, lastUsedAt = stamp),
-                )
-            }
-            dao.insertSession(
-                Session(taskId = taskId, startTime = span.startTime, endTime = span.endTime),
-            )
-        }
-    }
 
     // ---------- managing tasks ----------
 

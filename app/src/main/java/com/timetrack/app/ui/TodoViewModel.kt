@@ -42,7 +42,52 @@ data class WeekTodos(
  */
 class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
 
-    private val _dayKey = MutableStateFlow(repo.todayKey())
+    private var lastToday = repo.todayKey()
+    private val _dayKey = MutableStateFlow(lastToday)
+    private val _deleted = MutableStateFlow<Todo?>(null)
+    val deleted = _deleted.asStateFlow()
+    private val actualToday = MutableStateFlow(repo.today())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val yesterday = actualToday.flatMapLatest { day ->
+        repo.observePeriod(TodoScope.DAY, TodoPeriod.dayKey(day.minusDays(1)))
+    }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
+
+    fun refreshToday() {
+        val today = repo.todayKey()
+        actualToday.value = TodoPeriod.parseDayKey(today)
+        if (today != lastToday && _dayKey.value == lastToday) {
+            _dayKey.value = today
+            syncPickerToSelection()
+        }
+        lastToday = today
+        viewModelScope.launch { runCatching { repo.populateRepeating() }.onFailure { _message.value = "无法更新重复待办" } }
+    }
+
+    fun restore(todo: Todo) {
+        if (_deleted.value != todo) return
+        _deleted.value = null
+        viewModelScope.launch {
+            runCatching { repo.restore(todo) }.onFailure { _message.value = "待办恢复失败" }
+        }
+    }
+
+    fun expireUndo(todo: Todo) { if (_deleted.value == todo) _deleted.value = null }
+
+    fun moveTo(todo: Todo, day: LocalDate) = edit { repo.moveTo(todo.id, day) }
+    fun moveToNext(todo: Todo) = edit {
+        val start = TodoPeriod.parse(todo.scope, todo.periodKey)
+        val next = if (todo.scope == TodoScope.DAY) start.plusDays(1) else start.plusWeeks(1)
+        repo.moveTo(todo.id, next)
+    }
+    fun moveBy(todo: Todo, offset: Int) = edit { repo.reorder(todo.id, offset) }
+    fun setRepeating(todo: Todo, repeat: Boolean) = edit { repo.setRepeating(todo.id, repeat) }
+
+    private fun edit(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching { block() }.onFailure { _message.value = "操作失败：${it.message}" }
+        }
+    }
     val dayKey: StateFlow<String> = _dayKey.asStateFlow()
 
     private val _mode = MutableStateFlow(TodoScope.DAY)
@@ -72,7 +117,7 @@ class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
                     own = own,
                     // The split is the same rule as TodoPeriod.wasOpenOn, applied
                     // to the week's items so the day can show what it finished.
-                    weekOpen = week.filterNot { TodoPeriod.completedOn(it.doneAt, dayStart, dayEnd) },
+                    weekOpen = week.filterNot { TodoPeriod.completedOn(it.doneAt, dayStart, dayEnd) }.map { it.copy(doneAt = null) },
                     weekDoneThatDay = week.filter { TodoPeriod.completedOn(it.doneAt, dayStart, dayEnd) },
                 )
             }
@@ -153,7 +198,6 @@ class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
         val key = periodKeyOf(scope, _dayKey.value)
         viewModelScope.launch {
             runCatching { repo.add(scope, key, title) }
-                .onSuccess { _message.value = "已添加：$title" }
                 .onFailure { _message.value = "添加失败：${it.message ?: "未知错误"}" }
         }
     }
@@ -161,13 +205,7 @@ class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
     fun toggle(todo: Todo) {
         viewModelScope.launch {
             runCatching { repo.toggle(todo.id) }
-                .onSuccess { done ->
-                    _message.value = when (done) {
-                        true -> "完成：${todo.title}"
-                        false -> "已取消完成：${todo.title}"
-                        null -> "这条待办已经不存在了"
-                    }
-                }
+                .onSuccess { if (it == null) _message.value = "这条待办已不存在" }
                 .onFailure { _message.value = "操作失败：${it.message ?: "未知错误"}" }
         }
     }
@@ -185,7 +223,7 @@ class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
     fun delete(todo: Todo) {
         viewModelScope.launch {
             runCatching { repo.delete(todo.id) }
-                .onSuccess { _message.value = "已删除：${todo.title}" }
+                .onSuccess { _deleted.value = it }
                 .onFailure { _message.value = "删除失败：${it.message ?: "未知错误"}" }
         }
     }

@@ -1,0 +1,42 @@
+package com.timetrack.app.data
+
+import java.time.LocalDate
+import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class ReviewTest {
+    @Test
+    fun savedEndpointsKeepSecondsAndTheNextDay() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val first = LocalDate.of(2026, 12, 14)
+        val start = first.atTime(9, 0, 59).atZone(zone).toInstant().toEpochMilli()
+        val end = first.plusDays(1).atTime(10, 0, 1).atZone(zone).toInstant().toEpochMilli()
+        val edit = SessionEdit(WallTime(first, 540), WallTime(first.plusDays(1), 600))
+        assertEquals(SessionSpan(start, end), SessionTimes.resolve(edit, zone, start, end))
+        val edited = edit.copy(end = edit.end.copy(minutes = 610))
+        assertEquals(start, SessionTimes.resolve(edited, zone, start, end)?.startTime)
+    }
+
+    @Test
+    fun currentWeekUsesSameNumberOfDaysFromPreviousWeek() {
+        val tuesday = LocalDate.of(2026, 12, 15)
+        val window = reviewWindow(StatsMode.WEEK, tuesday, tuesday, null)
+        assertEquals(DateSpan(LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 16)), window.current)
+        assertEquals(DateSpan(LocalDate.of(2026, 12, 7), LocalDate.of(2026, 12, 9)), window.previous)
+        assertEquals(true, window.compareThroughCurrentTime)
+    }
+
+    @Test
+    fun timelineKeepsOnlyActualGapsWhenRecordsOverlapAndCrossMidnight() {
+        val rows = listOf(
+            SessionWithTask(1, 1, -300, 300, "A", 0),
+            SessionWithTask(2, 2, 200, 480, "B", 0),
+            SessionWithTask(3, 3, 600, null, "C", 0),
+        )
+        val entries = timeline(rows, 0, 720)
+        assertEquals(listOf(0L to 300L, 200L to 480L, 480L to 600L, 600L to 720L), entries.map { it.start to it.end })
+        assertNull(entries[2].record)
+    }
+}

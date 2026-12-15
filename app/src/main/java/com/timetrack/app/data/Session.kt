@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
  *
  * [endTime] == null means the interval is still running. Only ever one such row
  * exists at a time, which is enforced by the repository inside a transaction.
+ * A todo link is optional, so deleting a checklist item preserves its time records.
  * Elapsed time is always derived from timestamps rather than accumulated in
  * memory, so a process kill or device reboot cannot corrupt the duration.
  */
@@ -21,6 +22,7 @@ data class Session(
     val taskId: Long,
     val startTime: Long,
     val endTime: Long? = null,
+    val todoId: Long? = null,
 )
 
 /** A [Session] joined with the display fields of its owning [Task]. */
@@ -31,4 +33,6 @@ data class SessionWithTask(
     val endTime: Long?,
     val taskName: String,
     val taskColorArgb: Int,
+    val todoId: Long? = null,
+    val category: String = "",
 )

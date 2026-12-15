@@ -1,6 +1,7 @@
 package com.timetrack.app.data
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -21,4 +22,9 @@ data class Task(
     val createdAt: Long,
     val lastUsedAt: Long,
     val archived: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val pinnedAt: Long = 0,
+    @ColumnInfo(defaultValue = "''") val category: String = "",
+    @ColumnInfo(defaultValue = "''") val tags: String = "",
+    @ColumnInfo(defaultValue = "''") val symbol: String = "",
+    @ColumnInfo(defaultValue = "0") val dailyGoalMinutes: Int = 0,
 )

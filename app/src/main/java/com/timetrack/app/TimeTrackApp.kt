@@ -4,8 +4,11 @@ import android.app.Application
 import com.timetrack.app.data.TimeTrackDatabase
 import com.timetrack.app.data.TimeTrackRepository
 import com.timetrack.app.data.TodoRepository
+import com.timetrack.app.data.Preferences
 
 class TimeTrackApp : Application() {
+
+    val preferences by lazy { Preferences(this) }
 
     val repository: TimeTrackRepository by lazy {
         TimeTrackRepository(TimeTrackDatabase.get(this))

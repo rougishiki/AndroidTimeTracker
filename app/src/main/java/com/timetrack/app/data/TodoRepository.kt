@@ -1,5 +1,7 @@
 package com.timetrack.app.data
 
+import androidx.room.withTransaction
+
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 import java.time.LocalDate
@@ -54,6 +56,7 @@ class TodoRepository(
         scope = TodoScope.WEEK,
         periodKey = weekKeyOf(dayKey),
         openSince = startOfDay(dayKey),
+        dayEnd = endOfDay(dayKey),
     )
 
     /** Periods that still owe something, so the calendar can mark them. */
@@ -85,14 +88,15 @@ class TodoRepository(
      * Un-ticking clears the timestamp rather than keeping a "was done" flag, so
      * a mis-tap leaves no trace in the backup.
      */
-    suspend fun toggle(id: Long): Boolean? {
-        val todo = dao.get(id) ?: return null
+    suspend fun toggle(id: Long): Boolean? = db.withTransaction {
+        val todo = dao.get(id) ?: return@withTransaction null
         if (todo.doneAt == null) {
             dao.setDoneAt(id, clock())
-            return true
+            true
+        } else {
+            dao.setDoneAt(id, null)
+            false
         }
-        dao.setDoneAt(id, null)
-        return false
     }
 
     suspend fun rename(id: Long, rawTitle: String) {
@@ -101,7 +105,53 @@ class TodoRepository(
         dao.rename(id, title)
     }
 
-    suspend fun delete(id: Long) = dao.delete(id)
+    suspend fun delete(id: Long): Todo? = db.withTransaction {
+        val row = dao.get(id) ?: return@withTransaction null
+        dao.delete(id)
+        row
+    }
+
+    suspend fun restore(row: Todo) = dao.insert(row)
+
+    suspend fun moveTo(id: Long, date: LocalDate) = db.withTransaction {
+        val row = dao.get(id) ?: return@withTransaction
+        dao.update(row.copy(periodKey = TodoPeriod.key(row.scope, date), position = 0))
+    }
+
+    suspend fun reorder(id: Long, direction: Int) = db.withTransaction {
+        val row = dao.get(id) ?: return@withTransaction
+        val rows = dao.getPeriod(row.scope, row.periodKey).filter { (it.doneAt == null) == (row.doneAt == null) }.toMutableList()
+        val from = rows.indexOfFirst { it.id == id }
+        val to = (from + direction).coerceIn(rows.indices)
+        if (from != to) {
+            rows.add(to, rows.removeAt(from))
+            rows.forEachIndexed { index, item -> dao.update(item.copy(position = index + 1L)) }
+        }
+    }
+
+    suspend fun setRepeating(id: Long, enabled: Boolean) = db.withTransaction {
+        val row = dao.get(id) ?: return@withTransaction
+        // An occurrence can control the original template too.
+        val origin = row.repeatedFrom?.let { dao.get(it) } ?: row
+        val currentKey = TodoPeriod.key(origin.scope, today())
+        dao.update(origin.copy(repeatEvery = if (enabled) 1 else 0,
+            generatedThrough = maxOf(origin.generatedThrough, currentKey)))
+    }
+
+    /** Materialize this period when the app opens, without backfilling unattended days. */
+    suspend fun populateRepeating() = db.withTransaction {
+        val today = today()
+        dao.repeating().forEach { template ->
+            val key = TodoPeriod.key(template.scope, today)
+            if (key > maxOf(template.periodKey, template.generatedThrough)) {
+                if (dao.occurrences(template.id, key) == 0) {
+                    dao.insert(template.copy(id = 0, periodKey = key, createdAt = clock(), doneAt = null,
+                        position = 0, repeatEvery = 0, repeatedFrom = template.id, generatedThrough = ""))
+                }
+                dao.update(template.copy(generatedThrough = key))
+            }
+        }
+    }
 
     suspend fun getAll(): List<Todo> = dao.getAll()
 

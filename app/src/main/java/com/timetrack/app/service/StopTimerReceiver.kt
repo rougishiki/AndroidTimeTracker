@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.timetrack.app.TimeTrackApp
+import com.timetrack.app.TimerWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,8 +36,9 @@ class StopTimerReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                app.repository.stopRunning()
-                TimerService.hide(context)
+                val id = intent.getLongExtra(EXTRA_SESSION_ID, -1)
+                if (app.repository.stopRunning(id.takeIf { it > 0 }) != null) TimerService.hide(context)
+                TimerWidget.refresh(app)
             } catch (t: Throwable) {
                 // Nothing useful to say here. If stopping failed the interval is
                 // still open and the notification still shows it, which is the
@@ -49,5 +51,6 @@ class StopTimerReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_STOP = "com.timetrack.app.action.STOP"
+        const val EXTRA_SESSION_ID = "session_id"
     }
 }

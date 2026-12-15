@@ -14,7 +14,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.endTime IS NULL
         ORDER BY s.startTime DESC LIMIT 1
@@ -26,7 +26,7 @@ interface TimeTrackDao {
     suspend fun getRunningSession(): Session?
 
     /** Closes every dangling interval at once, guarding against corrupted state. */
-    @Query("UPDATE sessions SET endTime = :endTime WHERE endTime IS NULL")
+    @Query("UPDATE sessions SET endTime = MAX(startTime, :endTime) WHERE endTime IS NULL")
     suspend fun closeRunningSessions(endTime: Long): Int
 
     @Insert
@@ -34,7 +34,7 @@ interface TimeTrackDao {
 
     // ---------- tasks ----------
 
-    @Query("SELECT * FROM tasks WHERE archived = 0 ORDER BY lastUsedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM tasks WHERE archived = 0 ORDER BY (pinnedAt = 0), pinnedAt, lastUsedAt DESC LIMIT :limit")
     fun observeRecentTasks(limit: Int): Flow<List<Task>>
 
     @Query("SELECT * FROM tasks WHERE name = :name COLLATE NOCASE LIMIT 1")
@@ -59,7 +59,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
         ORDER BY s.startTime ASC
@@ -67,16 +67,42 @@ interface TimeTrackDao {
     )
     suspend fun getSessionsOverlapping(since: Long, until: Long): List<SessionWithTask>
 
+    @Query("""
+        SELECT s.*, t.name AS taskName, t.colorArgb AS taskColorArgb, t.category AS category
+        FROM sessions s JOIN tasks t ON t.id = s.taskId
+        WHERE s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
+        ORDER BY s.startTime, s.id
+    """)
+    fun observeOverlapping(since: Long, until: Long): Flow<List<SessionWithTask>>
+
+    @Query("SELECT COALESCE(SUM(MAX(0, COALESCE(endTime, :now) - startTime)), 0) FROM sessions WHERE todoId = :id")
+    suspend fun todoMillis(id: Long, now: Long): Long
+
+    @Query("SELECT todoId, SUM(MAX(0, endTime - startTime)) AS millis FROM sessions WHERE todoId IS NOT NULL AND endTime IS NOT NULL GROUP BY todoId")
+    fun observeTodoMillis(): Flow<List<TodoTime>>
+
     /** All intervals that ended, oldest first. Used for the "export everything" path. */
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         ORDER BY s.startTime ASC
         """
     )
     suspend fun getAllSessions(): List<SessionWithTask>
+
+    @Query("SELECT * FROM tasks ORDER BY id")
+    suspend fun getAllTasks(): List<Task>
+
+    @Query("SELECT * FROM sessions ORDER BY id")
+    suspend fun getRawSessions(): List<Session>
+
+    @Query("DELETE FROM sessions")
+    suspend fun deleteAllSessions()
+
+    @Query("DELETE FROM tasks")
+    suspend fun deleteAllTasks()
 
     @Query("SELECT MIN(startTime) FROM sessions")
     suspend fun earliestStart(): Long?
@@ -106,7 +132,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.taskId = :taskId AND s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
         ORDER BY s.startTime ASC
@@ -117,9 +143,11 @@ interface TimeTrackDao {
     // ---------- managing tasks ----------
 
     /** Includes archived tasks, so an archived one can be restored. */
-    @Query("SELECT * FROM tasks ORDER BY archived ASC, lastUsedAt DESC")
+    @Query("SELECT * FROM tasks ORDER BY archived, (pinnedAt = 0), pinnedAt, lastUsedAt DESC")
     fun observeAllTasks(): Flow<List<Task>>
 
     @Query("UPDATE sessions SET taskId = :toTaskId WHERE taskId = :fromTaskId")
     suspend fun reassignSessions(fromTaskId: Long, toTaskId: Long): Int
 }
+
+data class TodoTime(val todoId: Long, val millis: Long)

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">时间管理</string>
+    <string name="widget_description">快速开始和停止计时</string>
+    <string name="widget_stop">停止计时</string>
+    <string name="widget_start">开始计时</string>
+    <string name="widget_open">打开时间管理</string>
 </resources>

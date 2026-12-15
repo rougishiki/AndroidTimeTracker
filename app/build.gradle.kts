@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -6,6 +7,13 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val releaseProperties = Properties().apply {
+    rootProject.file("keystore/signing.properties").takeIf { it.isFile }?.inputStream()?.use(::load)
+}
+
+fun releaseValue(property: String, variable: String): String? =
+    providers.environmentVariable(variable).orNull ?: releaseProperties.getProperty(property)
 
 android {
     namespace = "com.timetrack.app"
@@ -15,21 +23,18 @@ android {
         applicationId = "com.timetrack.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.9.1"
+        versionCode = 12
+        versionName = "2.0.0"
+        testInstrumentationRunner = "com.timetrack.app.BackupSmokeRunner"
         vectorDrawables { useSupportLibrary = true }
     }
 
     signingConfigs {
-        // The build sandbox denies writes to the default ~/.android/debug.keystore,
-        // so both build types are signed with a keystore kept inside the project.
-        // Regenerate with keytool if the file is ever lost; because it lives in
-        // .gitignore, a fresh clone needs `keytool -genkeypair` once.
-        create("local") {
-            storeFile = file("${rootProject.projectDir}/keystore/timetrack.jks")
-            storePassword = "timetrack"
-            keyAlias = "timetrack"
-            keyPassword = "timetrack"
+        create("personalRelease") {
+            storeFile = rootProject.file(releaseValue("storeFile", "TIMETRACK_KEYSTORE") ?: "keystore/timetrack.jks")
+            storePassword = releaseValue("storePassword", "TIMETRACK_STORE_PASSWORD")
+            keyAlias = releaseValue("keyAlias", "TIMETRACK_KEY_ALIAS")
+            keyPassword = releaseValue("keyPassword", "TIMETRACK_KEY_PASSWORD")
         }
     }
 
@@ -37,7 +42,6 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("local")
         }
         release {
             isMinifyEnabled = true
@@ -46,7 +50,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("local")
+            signingConfig = signingConfigs.getByName("personalRelease")
         }
     }
 
@@ -64,6 +68,8 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    sourceSets.getByName("androidTest").assets.srcDir("schemas")
 }
 
 kotlin {

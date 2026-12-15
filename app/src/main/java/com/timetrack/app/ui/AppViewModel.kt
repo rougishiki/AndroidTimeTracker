@@ -1,14 +1,18 @@
 package com.timetrack.app.ui
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.timetrack.app.data.DateSpan
 import com.timetrack.app.data.DayStat
 import com.timetrack.app.data.ExportRange
-import com.timetrack.app.data.PeriodComparison
+import com.timetrack.app.data.Preferences
 import com.timetrack.app.data.RenameOutcome
+import com.timetrack.app.data.ReviewData
+import com.timetrack.app.data.reviewWindow
+import com.timetrack.app.data.SessionEdit
 import com.timetrack.app.data.SessionTimes
 import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.StatsMode
@@ -16,21 +20,26 @@ import com.timetrack.app.data.StatsPeriod
 import com.timetrack.app.data.Task
 import com.timetrack.app.data.TaskSlice
 import com.timetrack.app.data.TimeTrackRepository
+import com.timetrack.app.data.Todo
 import com.timetrack.app.data.TodoRepository
 import com.timetrack.app.util.Exporter
-import com.timetrack.app.util.Fmt
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import java.time.LocalDate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.YearMonth
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** A rendered export body plus what it holds, so the toast can be specific. */
 data class ExportPayload(
@@ -52,23 +61,22 @@ data class TaskSessionsState(
     val sessions: List<SessionWithTask>,
 )
 
-/**
- * Holds no Android Context: the notification is driven from [running] by the UI
- * layer, and exporting returns a String that the caller writes to a SAF Uri.
- *
- * It takes [todoRepo] as well as [repo] only because the export screen is one
- * screen that backs up both domains. Every other interaction with todos lives in
- * [TodoViewModel], which knows nothing about tracking.
- */
+/** Coordinates timer actions, date selection, and the visible review. */
 class AppViewModel(
     private val repo: TimeTrackRepository,
     private val todoRepo: TodoRepository,
+    private val preferences: Preferences,
 ) : ViewModel() {
 
     /** Re-emits once per second, aligned to the wall-clock second boundary so the
      *  running display never looks like it skipped or repeated a second. */
-    private val _now = MutableStateFlow(System.currentTimeMillis())
-    val now: StateFlow<Long> = _now.asStateFlow()
+    val now = flow {
+        while (true) {
+            val tick = System.currentTimeMillis()
+            emit(tick)
+            delay((1_000L - tick % 1_000L).coerceAtLeast(1L))
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), System.currentTimeMillis())
 
     val running: StateFlow<SessionWithTask?> = repo.observeRunningSession()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -85,9 +93,9 @@ class AppViewModel(
      * reminder that works the rest of the time.
      */
     val longRunning: StateFlow<SessionWithTask?> =
-        combine(running, _now) { current, now ->
+        combine(running, now, preferences.reminder) { current, stamp, hours ->
             current?.takeIf {
-                SessionTimes.isProbablyForgotten(it.startTime, now, FORGOTTEN_AFTER_MILLIS)
+                hours > 0 && SessionTimes.isProbablyForgotten(it.startTime, stamp, hours * 3_600_000L)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -100,105 +108,100 @@ class AppViewModel(
     private val _statsMode = MutableStateFlow(StatsMode.DAY)
     val statsMode: StateFlow<StatsMode> = _statsMode.asStateFlow()
 
-    /**
-     * Recomputed whenever the selected day changes *or* the clock ticks, so a task
-     * that is still running keeps growing on the statistics screen in real time.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val dayStat: StateFlow<DayStat?> =
-        combine(_statsDate, _now) { date, _ -> date }
-            .mapLatest { date -> repo.dayStat(date) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    private val selectedRange = MutableStateFlow<DateSpan?>(null)
+    val customRange = selectedRange.asStateFlow()
+    private val followsToday = MutableStateFlow(true)
+    val calendarDay = now.map { repo.today() }.distinctUntilChanged()
+    private val reviewDates = combine(_statsDate, _statsMode, selectedRange, calendarDay, followsToday) { date, mode, custom, today, follows ->
+        reviewWindow(mode, if (follows) today else date, today, custom)
+    }.distinctUntilChanged()
 
-    /**
-     * The current period's totals beside the previous period's.
-     *
-     * Recomputed on the clock tick as well, for the same reason [dayStat] is: a
-     * task that is still running has to keep growing on whichever view is open.
-     */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val periodComparison: StateFlow<PeriodComparison?> =
-        combine(_statsDate, _statsMode, _now) { date, mode, _ -> date to mode }
-            .mapLatest { (date, mode) -> repo.periodComparison(mode, date) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val review: StateFlow<ReviewData?> = reviewDates.flatMapLatest { window ->
+        combine(repo.observeRecords(window.previous.start, window.current.until), now) { rows, stamp ->
+            val hasLive = rows.any { it.endTime == null }
+            Triple(window, rows, if (hasLive) stamp else null)
+        }.distinctUntilChanged().mapLatest { (dates, rows, stamp) ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                repo.reviewFrom(rows, dates, stamp ?: System.currentTimeMillis())
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
-    /**
-     * Today's totals, recomputed on every clock tick.
-     *
-     * Kept separate from [dayStat], which follows whichever day the statistics
-     * screen has been paged to. The timer screen always wants today, so it can
-     * show what each task has already cost.
-     */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val todayStat: StateFlow<DayStat?> = _now
-        .mapLatest { repo.dayStat(repo.today()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val todayStat: StateFlow<DayStat?> = calendarDay.flatMapLatest { day ->
+        combine(repo.observeRecords(day, day.plusDays(1)), now) { rows, stamp ->
+            rows to if (rows.any { it.endTime == null }) stamp else null
+        }.distinctUntilChanged().map { (rows, stamp) ->
+            repo.dayFrom(rows, day, stamp ?: System.currentTimeMillis())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val todoTime = repo.observeTodoTime().stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyMap())
+
+    fun currentDate(): LocalDate = if (followsToday.value) repo.today() else _statsDate.value
+
+    fun chooseDate(date: LocalDate) {
+        selectedRange.value = null
+        followsToday.value = date == repo.today()
+        _statsDate.value = date.coerceAtMost(repo.today())
+    }
+
+    fun chooseRange(start: LocalDate, end: LocalDate) {
+        selectedRange.value = DateSpan(start, end.plusDays(1))
+    }
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    private val _exportBusy = MutableStateFlow(false)
-    val exportBusy: StateFlow<Boolean> = _exportBusy.asStateFlow()
+    private val editLock = Mutex()
+    private val _undo = MutableStateFlow<UndoAction?>(null)
+    val undoAction = _undo.asStateFlow()
 
-    init {
+    data class UndoAction(val label: String, val apply: suspend () -> Boolean)
+
+    private fun write(failure: String, action: suspend () -> Unit) {
         viewModelScope.launch {
-            while (true) {
-                val tick = System.currentTimeMillis()
-                _now.value = tick
-                delay((1_000L - (tick % 1_000L)).coerceAtLeast(1L))
+            editLock.withLock {
+                try { action() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { _message.value = "$failure：${e.message ?: "未知错误"}" }
             }
         }
     }
 
-    fun startNew(rawName: String) {
-        val name = rawName.trim()
-        if (name.isEmpty()) return
-        viewModelScope.launch {
-            runCatching { repo.startNewTask(name) }
-                .onSuccess { _message.value = "开始计时：$name" }
-                .onFailure { _message.value = "无法开始计时：${it.message ?: "未知错误"}" }
+    fun undo(action: UndoAction) = write("撤销失败") {
+        if (_undo.value === action) {
+            _undo.value = null
+            if (!action.apply()) _message.value = "记录已变化，无法撤销"
         }
     }
 
-    fun startExisting(task: Task) {
-        viewModelScope.launch {
-            runCatching { repo.startExistingTask(task.id) }
-                .onSuccess { _message.value = "切换为：${task.name}" }
-                .onFailure { _message.value = "无法切换任务" }
-        }
-    }
+    fun clearUndo(action: UndoAction) { if (_undo.value === action) _undo.value = null }
 
-    /**
-     * Starts a task by id, for a launcher shortcut.
-     *
-     * The id comes from a menu the app built earlier, so it can be stale. The
-     * result is reported honestly rather than assumed.
-     */
-    fun startTaskById(taskId: Long) {
-        viewModelScope.launch {
-            runCatching { repo.startExistingTask(taskId) }
-                .onSuccess { started ->
-                    _message.value = if (started) "已开始计时" else "这个任务已经不存在了"
-                }
-                .onFailure { _message.value = "无法开始计时：${it.message ?: "未知错误"}" }
-        }
-    }
+    fun startNew(rawName: String) = startTimer(name = rawName)
+    fun startExisting(task: Task, ago: Int = 0) = startTimer(id = task.id, ago = ago)
+    fun startTaskById(taskId: Long) = startTimer(id = taskId)
+    fun startTodo(todo: Todo) = startTimer(name = todo.title, todoId = todo.id)
 
-    fun stop() {
-        viewModelScope.launch {
-            runCatching { repo.stopRunning() }
-                .onSuccess { duration ->
-                    _message.value = if (duration != null) {
-                        "已结束，本次 ${Fmt.duration(duration)}"
-                    } else {
-                        "当前没有正在计时的任务"
-                    }
-                }
-                .onFailure { _message.value = "停止失败：${it.message ?: "未知错误"}" }
+    private fun startTimer(name: String? = null, id: Long? = null, ago: Int = 0, todoId: Long? = null) =
+        write("无法开始计时") {
+            val change = repo.changeTimer(name, id, ago, todoId) ?: return@write
+            if (change.before != null) {
+                _undo.value = UndoAction("已切换任务") { repo.undoTimer(change) }
+            } else {
+                _undo.value = null
+            }
         }
+
+    fun stop(ago: Int = 0, completeTodo: Boolean = false) = write("停止失败") {
+        val change = repo.endTimer(ago, completeTodo) ?: return@write
+        val label = if (change.completed != null) "已停止计时并完成待办" else "已停止计时"
+        _undo.value = UndoAction(label) { repo.undoTimer(change) }
     }
 
     fun setStatsMode(mode: StatsMode) {
+        selectedRange.value = null
         _statsMode.value = mode
     }
 
@@ -212,44 +215,25 @@ class AppViewModel(
      */
     fun shiftPeriod(units: Long) {
         val mode = _statsMode.value
-        val next = StatsPeriod.shift(mode, _statsDate.value, units)
+        val next = StatsPeriod.shift(mode, currentDate(), units)
         val currentPeriodOfToday = StatsPeriod.bounds(mode, repo.today()).first
         if (!StatsPeriod.bounds(mode, next).first.isAfter(currentPeriodOfToday)) {
-            _statsDate.value = next
+            chooseDate(next)
         }
     }
 
     fun isAtCurrentPeriod(): Boolean {
         val mode = _statsMode.value
-        return StatsPeriod.bounds(mode, _statsDate.value).first ==
+        return StatsPeriod.bounds(mode, currentDate()).first ==
             StatsPeriod.bounds(mode, repo.today()).first
     }
 
-    /** `今天 · ...` / `第 41 周 · 10月5日 – 10月11日` / `2026年10月`. */
-    fun periodLabel(): String {
-        val day = _statsDate.value
-        return when (_statsMode.value) {
-            StatsMode.DAY -> Fmt.dayLabel(day, repo.today())
-            StatsMode.WEEK -> {
-                val monday = StatsPeriod.mondayOf(day)
-                "第${StatsPeriod.weekNumber(monday)}周 · ${Fmt.weekRangeShort(monday)}"
-            }
-
-            StatsMode.MONTH -> Fmt.monthTitle(YearMonth.from(day))
-        }
-    }
-
     fun goToToday() {
-        _statsDate.value = repo.today()
+        chooseDate(repo.today())
     }
 
     fun consumeMessage() {
         _message.value = null
-    }
-
-    fun markExporting() {
-        _exportBusy.value = true
-        _message.value = "正在导出…"
     }
 
     /**
@@ -271,20 +255,6 @@ class AppViewModel(
         )
     }
 
-    fun exportFinished(payload: ExportPayload) {
-        _exportBusy.value = false
-        _message.value = when {
-            payload.sessionCount == 0 && payload.todoCount == 0 -> "该范围内暂无记录，已导出空表"
-            payload.todoCount > 0 -> "已导出 ${payload.sessionCount} 条计时记录、${payload.todoCount} 条待办"
-            else -> "已导出 ${payload.sessionCount} 条记录"
-        }
-    }
-
-    fun exportFailed(reason: String) {
-        _exportBusy.value = false
-        _message.value = "导出失败：$reason"
-    }
-
     // ---------- correcting what was recorded ----------
 
     private val _taskSessions = MutableStateFlow<TaskSessionsState?>(null)
@@ -296,25 +266,7 @@ class AppViewModel(
 
     /** Opens the editor for a task as it appears on the statistics screen's day. */
     fun openTaskSessions(slice: TaskSlice) {
-        openTaskSessions(slice.taskId, slice.name, slice.colorArgb, _statsDate.value)
-    }
-
-    /**
-     * Opens the editor on whatever is running, anchored on the day that interval
-     * itself started.
-     *
-     * Used by the "did you forget to stop?" card, which is the one place the day
-     * being viewed on the statistics screen is irrelevant — a forgotten interval
-     * usually started yesterday.
-     */
-    fun openRunningSessions() {
-        val current = running.value ?: return
-        openTaskSessions(
-            taskId = current.taskId,
-            name = current.taskName,
-            colorArgb = current.taskColorArgb,
-            day = repo.localDayOf(current.startTime),
-        )
+        openTaskSessions(slice.taskId, slice.name, slice.colorArgb, currentDate())
     }
 
     private fun openTaskSessions(taskId: Long, name: String, colorArgb: Int, day: LocalDate) {
@@ -340,56 +292,35 @@ class AppViewModel(
         )
     }
 
-    /**
-     * [day] is the interval's own day, supplied by the editor, not the day being
-     * viewed: an interval spanning midnight shows up on two days, and anchoring
-     * on the viewed one would silently shift it by a day on save.
-     */
-    fun retimeSession(sessionId: Long, day: LocalDate, startMinutes: Int, endMinutes: Int) {
-        viewModelScope.launch {
-            runCatching { repo.retimeSession(sessionId, day, startMinutes, endMinutes) }
-                .onSuccess {
-                    reloadTaskSessions()
-                    _message.value = "已修改这段记录"
-                }
-                .onFailure { _message.value = "修改失败：${it.message ?: "未知错误"}" }
-        }
-    }
+    val editError = MutableStateFlow<String?>(null)
 
-    fun deleteSession(sessionId: Long) {
+    fun saveRecord(name: String, edit: SessionEdit, id: Long?, taskId: Long?, openEnd: Long?, finished: () -> Unit) {
         viewModelScope.launch {
-            runCatching { repo.deleteSession(sessionId) }
-                .onSuccess {
+            editLock.withLock {
+                try {
+                    if (id == null) repo.addRecord(name, edit, taskId) else repo.editRecord(id, edit, openEnd)
                     reloadTaskSessions()
-                    _message.value = "已删除这一段"
-                }
-                .onFailure { _message.value = "删除失败：${it.message ?: "未知错误"}" }
-        }
-    }
-
-    /** Backfills another interval onto the task the editor is already showing. */
-    fun addSessionToCurrentTask(day: LocalDate, startMinutes: Int, endMinutes: Int) {
-        val current = _taskSessions.value ?: return
-        viewModelScope.launch {
-            runCatching {
-                repo.addManualSession(current.taskName, day, startMinutes, endMinutes)
+                    finished()
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { editError.value = e.message ?: "保存失败" }
             }
-                .onSuccess {
-                    reloadTaskSessions()
-                    _message.value = "已补记一段"
-                }
-                .onFailure { _message.value = "补记失败：${it.message ?: "未知错误"}" }
         }
     }
 
-    /** Backfills an interval for a task that may not exist yet; entry point is the timer page. */
-    fun addManualEntry(name: String, day: LocalDate, startMinutes: Int, endMinutes: Int) {
-        viewModelScope.launch {
-            runCatching { repo.addManualSession(name, day, startMinutes, endMinutes) }
-                .onSuccess { _message.value = "已补记：${name.trim()}" }
-                .onFailure { _message.value = "补记失败：${it.message ?: "未知错误"}" }
+    fun deleteSession(sessionId: Long) = write("删除失败") {
+        val row = repo.deleteWithUndo(sessionId) ?: return@write
+        reloadTaskSessions()
+        _undo.value = UndoAction("已删除记录") {
+            repo.restoreSession(row).also { if (it) reloadTaskSessions() }
         }
     }
+
+    fun updateAppearance(task: Task, pin: Boolean, category: String, symbol: String, color: Int, goal: Int, tags: String = task.tags) =
+        write("无法更新任务") { repo.updateAppearance(task.id, pin, category, tags, symbol, color, goal) }
+
+    fun wallTime(millis: Long) = repo.wallTime(millis)
+    fun preview(edit: SessionEdit, start: Long?, end: Long?) = repo.preview(edit, start, end)
+    fun dayStart(date: LocalDate) = repo.startOfDay(date)
 
     // ---------- managing tasks ----------
 
@@ -406,38 +337,23 @@ class AppViewModel(
         }
     }
 
-    fun setTaskArchived(task: Task, archived: Boolean) {
-        viewModelScope.launch {
-            runCatching { repo.setTaskArchived(task.id, archived) }
-                .onSuccess {
-                    _message.value = if (archived) "已归档：${task.name}" else "已恢复：${task.name}"
-                }
-                .onFailure { _message.value = "操作失败：${it.message ?: "未知错误"}" }
+    fun setTaskArchived(task: Task, archived: Boolean) = write("操作失败") {
+        repo.setTaskArchived(task.id, archived)
+        if (archived) _undo.value = UndoAction("已归档 ${task.name}") {
+            repo.setTaskArchived(task.id, false)
+            true
         }
     }
-
-    // ---------- helpers the editors need ----------
-
-    fun minutesOf(millis: Long): Int = repo.minutesOf(millis)
-
-    fun dayOf(millis: Long): LocalDate = repo.localDayOf(millis)
-
-    fun lengthOf(day: LocalDate, startMinutes: Int, endMinutes: Int): Long? =
-        repo.lengthOf(day, startMinutes, endMinutes)
-
-    fun nowMinutes(): Int = repo.nowMinutes()
 
     fun today(): LocalDate = repo.today()
 
     companion object {
-        /** Eight hours: longer than any deliberate single sitting. */
-        const val FORGOTTEN_AFTER_MILLIS = 8 * 60 * 60 * 1000L
-
         fun factory(
             repo: TimeTrackRepository,
             todoRepo: TodoRepository,
+            preferences: Preferences,
         ): ViewModelProvider.Factory = viewModelFactory {
-            initializer { AppViewModel(repo, todoRepo) }
+            initializer { AppViewModel(repo, todoRepo, preferences) }
         }
     }
 }

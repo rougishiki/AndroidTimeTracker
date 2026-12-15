@@ -3,6 +3,7 @@ package com.timetrack.app.data
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -22,7 +23,7 @@ interface TodoDao {
         """
         SELECT * FROM todos
         WHERE scope = :scope AND periodKey = :periodKey
-        ORDER BY (doneAt IS NOT NULL) ASC, id ASC
+        ORDER BY (doneAt IS NOT NULL) ASC, CASE WHEN position = 0 THEN id ELSE position END, id
         """
     )
     fun observePeriod(scope: TodoScope, periodKey: String): Flow<List<Todo>>
@@ -40,6 +41,7 @@ interface TodoDao {
         SELECT * FROM todos
         WHERE scope = :scope AND periodKey = :periodKey
           AND (doneAt IS NULL OR doneAt >= :openSince)
+          AND createdAt < :dayEnd
         ORDER BY (doneAt IS NOT NULL) ASC, id ASC
         """
     )
@@ -47,6 +49,7 @@ interface TodoDao {
         scope: TodoScope,
         periodKey: String,
         openSince: Long,
+        dayEnd: Long,
     ): Flow<List<Todo>>
 
     /** Periods that still owe something, so the calendar can mark them. */
@@ -58,6 +61,18 @@ interface TodoDao {
 
     @Insert
     suspend fun insert(todo: Todo): Long
+
+    @Update
+    suspend fun update(todo: Todo)
+
+    @Query("SELECT * FROM todos WHERE scope = :scope AND periodKey = :key ORDER BY CASE WHEN position = 0 THEN id ELSE position END, id")
+    suspend fun getPeriod(scope: TodoScope, key: String): List<Todo>
+
+    @Query("SELECT * FROM todos WHERE repeatEvery > 0 ORDER BY id")
+    suspend fun repeating(): List<Todo>
+
+    @Query("SELECT COUNT(*) FROM todos WHERE repeatedFrom = :origin AND periodKey = :key")
+    suspend fun occurrences(origin: Long, key: String): Int
 
     /** Passing null un-completes the item; the previous timestamp is not kept. */
     @Query("UPDATE todos SET doneAt = :doneAt WHERE id = :id")
@@ -72,6 +87,9 @@ interface TodoDao {
     /** Full dump for the JSON backup, oldest first. */
     @Query("SELECT * FROM todos ORDER BY id ASC")
     suspend fun getAll(): List<Todo>
+
+    @Query("DELETE FROM todos")
+    suspend fun deleteAll()
 
     @Query("SELECT COUNT(*) FROM todos")
     suspend fun count(): Int

@@ -41,3 +41,18 @@ val MIGRATION_1_2: Migration = object : Migration(1, 2) {
         MIGRATION_1_2_STATEMENTS.forEach(db::execSQL)
     }
 }
+
+val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE tasks ADD COLUMN pinnedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tasks ADD COLUMN symbol TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tasks ADD COLUMN dailyGoalMinutes INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE sessions ADD COLUMN todoId INTEGER")
+        db.execSQL("ALTER TABLE todos ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE todos ADD COLUMN repeatEvery INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE todos ADD COLUMN repeatedFrom INTEGER")
+        db.execSQL("ALTER TABLE todos ADD COLUMN generatedThrough TEXT NOT NULL DEFAULT ''")
+    }
+}

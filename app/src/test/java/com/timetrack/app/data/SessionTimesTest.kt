@@ -129,6 +129,11 @@ class SessionTimesTest {
     }
 
     @Test
+    fun `spring transition cannot produce a negative interval`() {
+        assertNull(span("02:50", "03:10", on = LocalDate.of(2026, 3, 29), at = berlin))
+    }
+
+    @Test
     fun `an ambiguous time in the repeated hour takes the earlier offset`() {
         val longDay = LocalDate.of(2026, 10, 25)
         // 02:30 happens twice; atZone picks CEST (+02:00), so 01:30 -> 02:30 is

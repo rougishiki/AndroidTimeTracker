@@ -1,589 +1,238 @@
 package com.timetrack.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.timetrack.app.data.ComparisonRow
-import com.timetrack.app.data.DayStat
-import com.timetrack.app.data.PeriodComparison
+import com.timetrack.app.data.ReviewData
+import com.timetrack.app.data.StatsCalculator
 import com.timetrack.app.data.StatsMode
 import com.timetrack.app.data.TaskSlice
-import com.timetrack.app.ui.theme.Radius
-import com.timetrack.app.ui.theme.Space
+import com.timetrack.app.data.timeline
+import com.timetrack.app.data.TimelineEntry
 import com.timetrack.app.util.Fmt
-import java.time.LocalDate
+import java.util.Locale
 
 @Composable
 fun StatsScreen(vm: AppViewModel) {
     val mode by vm.statsMode.collectAsStateWithLifecycle()
-    val stat by vm.dayStat.collectAsStateWithLifecycle()
-    val comparison by vm.periodComparison.collectAsStateWithLifecycle()
-
-    var sliceDetail by remember { mutableStateOf<TaskSlice?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = Space.pageH, vertical = Space.pageV),
-        verticalArrangement = Arrangement.spacedBy(Space.xl),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
-            ModeSwitch(mode = mode, onSelect = { vm.setStatsMode(it) })
-
-            DateNavigator(
-                label = vm.periodLabel(),
-                canGoNext = !vm.isAtCurrentPeriod(),
-                onPrev = { vm.shiftPeriod(-1) },
-                onNext = { vm.shiftPeriod(1) },
-                onToday = { vm.goToToday() },
-            )
+    val data by vm.review.collectAsStateWithLifecycle()
+    var picker by remember { mutableStateOf(false) }
+    val selection by vm.customRange.collectAsStateWithLifecycle()
+    val custom = selection != null
+    var grouping by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<TaskSlice?>(null) }
+    var editing by remember { mutableStateOf<TimelineEntry?>(null) }
+    val review = data
+    val day = review?.window?.current?.start ?: vm.currentDate()
+    val isDay = review?.window?.current?.days == 1L && mode == StatsMode.DAY
+    val total = review?.current?.sumOf { it.millis } ?: 0
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("回顾", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            TextButton(onClick = vm::goToToday) { Text("回到今天") }
         }
-
-        if (mode == StatsMode.DAY) {
-            val current = stat
-            when {
-                current == null -> LoadingText()
-
-                current.slices.isEmpty() -> EmptyState(
-                    icon = Icons.Filled.DateRange,
-                    title = "这一天没有记录",
-                    hint = "去「计时」页开始一段，统计会自动出现在这里。",
-                )
-
-                else -> {
-                    PeriodTotalBlock(
-                        label = "当日总计",
-                        totalMillis = current.totalMillis,
-                        secondary = "${current.slices.size} 项任务" +
-                            averageSuffix(current.totalMillis, current.intervalCount),
-                    )
-                    DonutSection(
-                        totalMillis = current.totalMillis,
-                        slices = current.slices,
-                        onSliceClick = { sliceDetail = it },
-                    )
-                    BarSection(
-                        slices = current.slices,
-                        total = current.totalMillis,
-                        onSliceClick = { vm.openTaskSessions(it) },
-                    )
-                }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatsMode.entries.forEach {
+                FilterChip(!custom && mode == it, { vm.setStatsMode(it) }, { Text(it.label) })
             }
+            TextButton(onClick = { picker = true }) { Text("选日期") }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = !custom, onClick = { vm.shiftPeriod(-1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一期") }
+            val label = if (review != null && (custom || !isDay)) {
+                "${day} 至 ${review.window.current.until.minusDays(1)}"
+            } else Fmt.dayLabel(day, vm.today())
+            AnimatedContent(label, Modifier.weight(1f), label = "回顾日期") {
+                Text(it, style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(enabled = !custom && !vm.isAtCurrentPeriod(), onClick = { vm.shiftPeriod(1) }) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一期")
+            }
+        }
+        if (review == null) {
+            Text("正在读取记录…")
         } else {
-            val current = comparison
-            when {
-                current == null -> LoadingText()
-
-                current.currentTotalMillis == 0L && current.previousTotalMillis == 0L ->
-                    EmptyState(
-                        icon = Icons.Filled.DateRange,
-                        title = if (mode == StatsMode.WEEK) "这一周没有记录" else "这个月没有记录",
-                        hint = "左右翻到别的期看看，或者去「计时」页开始一段。",
-                    )
-
-                else -> {
-                    ComparisonTotalBlock(current, mode)
-                    // The ring belongs in every mode, not just the day: it is the
-                    // period's proportions, and "the period" is whatever the header
-                    // says. Only its slices come from a different place.
-                    val periodSlices = current.rows
-                        .filter { it.currentMillis > 0L }
-                        .map {
-                            TaskSlice(
-                                taskId = it.taskId,
-                                name = it.name,
-                                colorArgb = it.colorArgb,
-                                millis = it.currentMillis,
-                            )
+            Column {
+                Text("已记录", style = MaterialTheme.typography.labelMedium)
+                Text(Fmt.duration(total), style = MaterialTheme.typography.headlineMedium)
+                val before = review.previous.sumOf { it.millis }
+                val delta = total - before
+                Text("上一期 ${Fmt.duration(before)} · ${if (delta >= 0) "+" else "−"}${Fmt.duration(kotlin.math.abs(delta))}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!isDay) ActivityTrend(review, mode == StatsMode.YEAR && !custom)
+            if (review.current.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("时间分布", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { grouping = !grouping }) { Text(if (grouping) "按任务" else "按分类") }
+                }
+                if (grouping) {
+                    review.categories.forEach { (name, millis) -> DistributionRow(name, millis, total, null) }
+                } else {
+                    DonutChart(review.current, Modifier.fillMaxWidth().height(172.dp), onSliceClick = { selected = it })
+                    val rows = StatsCalculator.compare(review.current, review.previous)
+                    rows.forEach { row ->
+                        DistributionRow(row.name, row.currentMillis, total, Color(row.colorArgb),
+                            caption = if (isDay) null else "上期 ${Fmt.duration(row.previousMillis)}",
+                            onClick = if (isDay && row.currentMillis > 0) {
+                                { vm.openTaskSessions(TaskSlice(row.taskId, row.name, row.colorArgb, row.currentMillis)) }
+                            } else null,
+                        )
+                    }
+                }
+            } else Text("这个日期范围还没有计时记录。", style = MaterialTheme.typography.bodyMedium)
+            if (isDay) {
+                val stamp by vm.now.collectAsStateWithLifecycle()
+                val start = vm.dayStart(day)
+                val end = minOf(stamp, vm.dayStart(day.plusDays(1)))
+                val entries = remember(review.records, start, end / 60_000L) { timeline(review.records, start, end) }
+                Text("时间轴", style = MaterialTheme.typography.titleMedium)
+                entries.forEach { entry ->
+                    val record = entry.record
+                    val canFill = record != null || entry.end - entry.start >= 120_000L
+                    Row(Modifier.fillMaxWidth().clickable(enabled = canFill) { editing = entry }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(Fmt.timeOfDay(entry.start), style = MaterialTheme.typography.labelMedium)
+                        Box(Modifier.size(8.dp).background(
+                            record?.let { Color(it.taskColorArgb) } ?: MaterialTheme.colorScheme.outline, CircleShape))
+                        Column(Modifier.weight(1f)) {
+                            Text(record?.taskName ?: "未记录")
+                            Text("${Fmt.timeOfDay(entry.start)} – ${Fmt.timeOfDay(entry.end)} · ${Fmt.duration(entry.end - entry.start)}",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    DonutSection(
-                        totalMillis = current.currentTotalMillis,
-                        slices = periodSlices,
-                        onSliceClick = { sliceDetail = it },
-                    )
-                    ComparisonSection(current)
+                        Text(if (record != null) "编辑" else if (canFill) "补记" else "", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
     }
-
-    sliceDetail?.let { slice ->
-        val isDay = mode == StatsMode.DAY
-        SliceDetailDialog(
-            slice = slice,
-            totalMillis = if (isDay) {
-                stat?.totalMillis ?: 0L
-            } else {
-                comparison?.currentTotalMillis ?: 0L
-            },
-            previousMillis = if (isDay) {
-                null
-            } else {
-                comparison?.rows?.firstOrNull { it.taskId == slice.taskId }?.previousMillis
-            },
-            onOpenIntervals = if (isDay) {
-                { vm.openTaskSessions(slice) }
-            } else {
-                null
-            },
-            onDismiss = { sliceDetail = null },
-        )
+    selected?.let { slice ->
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text(slice.name) },
+            text = { Text("${Fmt.duration(slice.millis)} · ${percentage(slice.millis, total)}") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (isDay) vm.openTaskSessions(slice)
+                    selected = null
+                }) { Text(if (isDay) "查看记录" else "关闭") }
+            })
     }
-
-    // The interval editor dialog is hosted in AppRoot rather than here, so the
-    // reminder card on the timer screen can open the very same one.
-}
-
-@Composable
-private fun LoadingText() {
-    Text(
-        text = "正在统计…",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun ModeSwitch(mode: StatsMode, onSelect: (StatsMode) -> Unit) {
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        StatsMode.entries.forEachIndexed { index, item ->
-            SegmentedButton(
-                selected = mode == item,
-                onClick = { onSelect(item) },
-                shape = SegmentedButtonDefaults.itemShape(
-                    index = index,
-                    count = StatsMode.entries.size,
-                ),
-                // No tick, for the same reason as the todo page: it reads as
-                // "confirmed" rather than "currently showing".
-                icon = {},
-                label = { Text(item.label) },
-            )
-        }
+    editing?.let { entry ->
+        val record = entry.record
+        val first = record?.startTime ?: ((entry.start + 59_999L) / 60_000L) * 60_000L
+        val last = record?.endTime ?: if (record != null) System.currentTimeMillis() else (entry.end / 60_000L) * 60_000L
+        val stableLast = remember(entry) { last }
+        RecordEditor(vm, first, stableLast, record = record) { editing = null }
     }
-}
-
-@Composable
-private fun DateNavigator(
-    label: String,
-    canGoNext: Boolean,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onToday: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onPrev) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前一天")
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (canGoNext) {
-            IconButton(onClick = onNext) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "后一天")
-            }
-        } else {
-            TextButton(onClick = onToday) { Text("今天") }
-        }
-    }
-}
-
-/**
- * The period's headline figure, with no container around it.
- *
- * It used to sit in a card, which gave the one number that matters the same
- * visual weight as everything else on the page. Removing the container is what
- * promotes it: the 34sp total against two 12.5sp lines underneath is the whole
- * hierarchy, and it costs no background at all.
- */
-@Composable
-private fun PeriodTotalBlock(label: String, totalMillis: Long, secondary: String) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(Space.xs))
-        Text(
-            text = Fmt.duration(totalMillis),
-            style = MaterialTheme.typography.headlineMedium,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(Space.xs))
-        Text(
-            text = secondary,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/** ` · 平均每次 40分`, or nothing when there is no interval to average. */
-private fun averageSuffix(totalMillis: Long, intervalCount: Int): String {
-    if (intervalCount <= 0) return ""
-    return " · 平均每次 ${Fmt.duration(totalMillis / intervalCount)}"
-}
-
-/**
- * Share of the day, at a glance.
- *
- * The ring is paired with the bar list below rather than replaced by it, because
- * the two answer different questions: the ring says *how the day split up*, the
- * bars say *how much exactly, and which task*. Removing the ring as "redundant"
- * was wrong — the bars were doing double duty as its legend, and a legend is not
- * a substitute for the thing it labels.
- */
-@Composable
-private fun DonutSection(
-    totalMillis: Long,
-    slices: List<TaskSlice>,
-    onSliceClick: (TaskSlice) -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(200.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        DonutChart(
-            slices = slices,
-            modifier = Modifier.size(190.dp),
-            onSliceClick = onSliceClick,
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = Fmt.duration(totalMillis),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Text(
-                text = "总计",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/**
- * What one sector actually is.
- *
- * The ring answers "how did the period split up" but it cannot name anything, and
- * a chart you can only look at is a dead end. Tapping a sector opens this: which
- * task, how long, its share — and, when a single day is on screen, a way through
- * to the intervals behind the number.
- */
-@Composable
-private fun SliceDetailDialog(
-    slice: TaskSlice,
-    totalMillis: Long,
-    previousMillis: Long?,
-    onOpenIntervals: (() -> Unit)?,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(slice.name) },
-        confirmButton = {
-            if (onOpenIntervals != null) {
-                TextButton(
-                    onClick = {
-                        onOpenIntervals()
-                        onDismiss()
-                    },
-                ) { Text("查看时间段") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(Color(slice.colorArgb)),
-                    )
-                    Spacer(Modifier.width(Space.md))
-                    Text(
-                        text = Fmt.duration(slice.millis),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+    if (picker) {
+        var from by remember { mutableStateOf(day) }
+        var through by remember { mutableStateOf(review?.window?.current?.until?.minusDays(1) ?: day) }
+        val valid = through >= from && through <= vm.today()
+        AlertDialog(onDismissRequest = { picker = false }, title = { Text("选择回顾日期") },
+            text = {
+                Column {
+                    PickDate("开始", from) { from = it }
+                    PickDate("结束", through) { through = it }
+                    TextButton(enabled = from <= vm.today(), onClick = {
+                        vm.setStatsMode(StatsMode.DAY); vm.chooseDate(from); picker = false
+                    }) { Text("查看开始日") }
+                    if (!valid) Text("结束日期须晚于或等于开始日期，且不能在未来。", color = MaterialTheme.colorScheme.error)
                 }
-                Text(
-                    text = "占比 ${percent(slice.millis, totalMillis)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (previousMillis != null) {
-                    Text(
-                        text = "上期 ${Fmt.duration(previousMillis)} · " +
-                            deltaText(slice.millis - previousMillis),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            },
+            confirmButton = {
+                TextButton(enabled = valid, onClick = {
+                    vm.chooseRange(from, through)
+                    picker = false
+                }) { Text("查看范围") }
+            }, dismissButton = { TextButton(onClick = { picker = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun DistributionRow(name: String, millis: Long, total: Long, tint: Color?, caption: String? = null, onClick: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(name, Modifier.weight(1f))
+            Text("${Fmt.duration(millis)} · ${percentage(millis, total)}", style = MaterialTheme.typography.bodySmall)
+        }
+        caption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        LinearProgressIndicator(progress = { if (total > 0) (millis.toFloat() / total).coerceIn(0f, 1f) else 0f },
+            modifier = Modifier.fillMaxWidth(), color = tint ?: MaterialTheme.colorScheme.primary)
+    }
+}
+
+private fun percentage(value: Long, total: Long): String =
+    if (total == 0L) "0%" else String.format(Locale.ROOT, "%.0f%%", value * 100.0 / total)
+
+@Composable
+private fun ActivityTrend(review: ReviewData, year: Boolean) {
+    val color = MaterialTheme.colorScheme.primary
+    val empty = MaterialTheme.colorScheme.surfaceVariant
+    val high = review.days.maxByOrNull { it.second }
+    val max = (high?.second ?: 0).coerceAtLeast(1)
+    val grouped = review.window.current.days > 366
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(when { year -> "年度热力图"; grouped -> "分段记录趋势"; else -> "每日记录趋势" },
+            style = MaterialTheme.typography.titleMedium)
+        Canvas(Modifier.fillMaxWidth().height(if (year) 56.dp else 74.dp)
+            .semantics { contentDescription = "每日记录，颜色或高度表示时长" }) {
+            if (year) {
+                val offset = review.window.current.start.dayOfWeek.value - 1
+                val dx = size.width / 54
+                val dy = size.height / 7
+                for (cell in 0 until 378) {
+                    val millis = review.days.getOrNull(cell - offset)?.second ?: 0
+                    val fill = if (millis > 0L) color.copy(alpha = .25f + .75f * (millis.toFloat() / max)) else empty
+                    drawRect(fill, Offset((cell / 7) * dx, (cell % 7) * dy), Size(dx * .82f, dy * .82f))
+                }
+            } else {
+                val step = size.width / review.days.size.coerceAtLeast(1)
+                review.days.forEachIndexed { index, (_, millis) ->
+                    val height = (size.height * millis / max).coerceAtLeast(2f)
+                    drawRect(if (millis > 0) color else empty, Offset(index * step, size.height - height), Size(step * .78f, height))
                 }
             }
-        },
-    )
-}
-
-@Composable
-private fun BarSection(
-    slices: List<TaskSlice>,
-    total: Long,
-    onSliceClick: (TaskSlice) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(Space.md),
-    ) {
-        Text(
-            text = "各项时长",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        slices.forEach { slice ->
-            BarRow(slice = slice, total = total, onClick = { onSliceClick(slice) })
         }
+        Text(if (high != null && high.second > 0) "${if (grouped) "记录最多的一段" else "记录最多的一天"} · ${Fmt.monthDay(high.first)} · ${Fmt.duration(high.second)}"
+            else "暂无记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-}
-
-@Composable
-private fun BarRow(slice: TaskSlice, total: Long, onClick: () -> Unit) {
-    val tap = rememberFirmTap()
-    val fraction = if (total <= 0L) 0f else (slice.millis.toFloat() / total.toFloat())
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable {
-                tap()
-                onClick()
-            }
-            .padding(vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Color(slice.colorArgb)),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = slice.name,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = Fmt.duration(slice.millis),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = percent(slice.millis, total),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            Box(
-                modifier = Modifier
-                    // Keep very small slices visible instead of collapsing to nothing.
-                    .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(slice.colorArgb)),
-            )
-        }
-    }
-}
-
-private fun percent(part: Long, total: Long): String =
-    if (total <= 0L) "0%" else String.format(java.util.Locale.US, "%.0f%%", part * 100.0 / total)
-
-// --- the week / month comparison view ----------------------------------------
-
-@Composable
-private fun ComparisonTotalBlock(comparison: PeriodComparison, mode: StatsMode) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = if (mode == StatsMode.WEEK) "本周总计" else "本月总计",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(Space.xs))
-        Text(
-            text = Fmt.duration(comparison.currentTotalMillis),
-            style = MaterialTheme.typography.headlineMedium,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(Space.xs))
-        Text(
-            text = "上期 ${Fmt.duration(comparison.previousTotalMillis)} · " +
-                deltaText(comparison.deltaMillis),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = "${Fmt.monthDay(comparison.currentStart)} – ${Fmt.monthDay(comparison.currentEndInclusive)}" +
-                " · 对比 ${Fmt.monthDay(comparison.previousStart)} – ${Fmt.monthDay(comparison.previousEndInclusive)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun ComparisonSection(comparison: PeriodComparison) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(Space.md),
-    ) {
-        Text(
-            text = "与上一期对比",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (comparison.rows.isEmpty()) {
-            Text(
-                text = "两期都没有记录。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        comparison.rows.forEach { row ->
-            ComparisonRowItem(row = row, total = comparison.currentTotalMillis)
-        }
-    }
-}
-
-@Composable
-private fun ComparisonRowItem(row: ComparisonRow, total: Long) {
-    // A proportion bar, the same shape the day view uses: week and month deserve
-    // the same visual answer to "how much was this, relative to everything else".
-    val fraction = if (total <= 0L) 0f else row.currentMillis.toFloat() / total.toFloat()
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Color(row.colorArgb)),
-            )
-            Spacer(Modifier.width(Space.sm))
-            Text(
-                text = row.name,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = Fmt.duration(row.currentMillis),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        Spacer(Modifier.height(Space.xs))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(Radius.bar))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            if (fraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        // Keep very small slices visible instead of collapsing to nothing.
-                        .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(Radius.bar))
-                        .background(Color(row.colorArgb)),
-                )
-            }
-        }
-        Spacer(Modifier.height(Space.xs))
-        Text(
-            text = "上期 ${Fmt.duration(row.previousMillis)} · ${deltaText(row.deltaMillis)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
- * `↑ 12分` / `↓ 12分` / `持平`.
- *
- * Deliberately neither colour-coded nor emphasised. Whether more time on a task
- * is good or bad depends entirely on the task, and a comparison is context, not a
- * verdict. The previous version set these in full-contrast ink and right-aligned
- * them, which turned a footnote into the loudest thing on the page.
- */
-private fun deltaText(deltaMillis: Long): String = when {
-    deltaMillis > 0L -> "↑ ${Fmt.duration(deltaMillis)}"
-    deltaMillis < 0L -> "↓ ${Fmt.duration(-deltaMillis)}"
-    else -> "持平"
 }

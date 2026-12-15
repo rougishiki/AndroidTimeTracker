@@ -33,8 +33,9 @@ class TimerService : Service() {
         if (intent?.action == ACTION_SHOW) {
             val name = intent.getStringExtra(EXTRA_TASK_NAME).orEmpty()
             val since = intent.getLongExtra(EXTRA_START_TIME, System.currentTimeMillis())
+            val sessionId = intent.getLongExtra(StopTimerReceiver.EXTRA_SESSION_ID, -1)
             try {
-                showForeground(name, since)
+                showForeground(name, since, sessionId)
             } catch (t: Throwable) {
                 // Missing POST_NOTIFICATIONS, a foreground-service restriction on
                 // Android 12+, or a missing specialUse declaration. None of these
@@ -47,9 +48,9 @@ class TimerService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun showForeground(taskName: String, since: Long) {
+    private fun showForeground(taskName: String, since: Long, sessionId: Long) {
         ensureChannel()
-        val notification = buildNotification(taskName, since)
+        val notification = buildNotification(taskName, since, sessionId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -66,7 +67,7 @@ class TimerService : Service() {
         stopSelf()
     }
 
-    private fun buildNotification(taskName: String, since: Long) =
+    private fun buildNotification(taskName: String, since: Long, sessionId: Long) =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle(taskName.ifBlank { "正在计时" })
@@ -74,7 +75,7 @@ class TimerService : Service() {
             .setContentIntent(openAppIntent())
             // Stopping used to take three steps: open the shade, tap through to
             // the app, then press stop. The action collapses that to one.
-            .addAction(R.drawable.ic_action_stop, "停止计时", stopTimerIntent())
+            .addAction(R.drawable.ic_action_stop, "停止计时", stopTimerIntent(sessionId))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(true)
@@ -86,9 +87,11 @@ class TimerService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
-    private fun stopTimerIntent(): PendingIntent {
+    private fun stopTimerIntent(sessionId: Long): PendingIntent {
         val intent = Intent(this, StopTimerReceiver::class.java).apply {
             action = StopTimerReceiver.ACTION_STOP
+            data = android.net.Uri.parse("timetrack://notification/stop/$sessionId")
+            putExtra(StopTimerReceiver.EXTRA_SESSION_ID, sessionId)
         }
         return PendingIntent.getBroadcast(
             this,
@@ -135,11 +138,12 @@ class TimerService : Service() {
         private const val EXTRA_START_TIME = "extra_start_time"
 
         /** Shows (or updates) the running-task notification. */
-        fun show(context: Context, taskName: String, since: Long) {
+        fun show(context: Context, taskName: String, since: Long, sessionId: Long) {
             val intent = Intent(context, TimerService::class.java).apply {
                 action = ACTION_SHOW
                 putExtra(EXTRA_TASK_NAME, taskName)
                 putExtra(EXTRA_START_TIME, since)
+                putExtra(StopTimerReceiver.EXTRA_SESSION_ID, sessionId)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)

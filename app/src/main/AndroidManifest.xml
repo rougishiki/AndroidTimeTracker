@@ -8,6 +8,8 @@
     <!-- Android 13+: required for the notification to be visible. Tracking works
          without it, so it is requested at runtime and never blocks the app. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".TimeTrackApp"
@@ -30,6 +32,11 @@
         </activity>
 
         <service
+            android:name=".service.BackupService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
             android:name=".service.TimerService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
@@ -37,6 +44,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated activity tracking; keeps the running timer visible in the notification shade." />
         </service>
+
+        <receiver android:name=".TimerWidget" android:exported="false" android:label="@string/widget_description">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/timer_widget" />
+        </receiver>
 
         <!-- Target of the notification's "stop" action. Not exported: only the
              PendingIntent this app creates can reach it. -->

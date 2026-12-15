@@ -7,6 +7,10 @@ import java.time.ZoneId
 /** The millisecond bounds a wall-clock edit produced. */
 data class SessionSpan(val startTime: Long, val endTime: Long)
 
+data class WallTime(val day: LocalDate, val minutes: Int)
+
+data class SessionEdit(val start: WallTime, val end: WallTime)
+
 /**
  * Turns the wall-clock times a user typed back into an interval.
  *
@@ -35,6 +39,18 @@ data class SessionSpan(val startTime: Long, val endTime: Long)
  * without a device. [TimeTrackRepository] is what supplies the zone.
  */
 object SessionTimes {
+
+    fun resolve(edit: SessionEdit, zone: ZoneId, originalStart: Long? = null, originalEnd: Long? = null): SessionSpan? {
+        fun endpoint(value: WallTime, original: Long?): Long {
+            if (original != null && dayOf(original, zone) == value.day && minutesOf(original, zone) == value.minutes) {
+                return original
+            }
+            return instantOf(value.day, value.minutes, zone)
+        }
+        val start = endpoint(edit.start, originalStart)
+        val end = endpoint(edit.end, originalEnd)
+        return SessionSpan(start, end).takeIf { end > start || (start == originalStart && end == originalEnd) }
+    }
 
     const val MINUTES_PER_DAY = 24 * 60
 
@@ -67,10 +83,11 @@ object SessionTimes {
     fun spanOf(day: LocalDate, startMinutes: Int, endMinutes: Int, zone: ZoneId): SessionSpan? {
         if (startMinutes == endMinutes) return null
         val endDay = if (endMinutes < startMinutes) day.plusDays(1) else day
-        return SessionSpan(
+        val span = SessionSpan(
             startTime = instantOf(day, startMinutes, zone),
             endTime = instantOf(endDay, endMinutes, zone),
         )
+        return span.takeIf { it.endTime > it.startTime }
     }
 
     /** Whether an interval ends on a later calendar day than it started. */

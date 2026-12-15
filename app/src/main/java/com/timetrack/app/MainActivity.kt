@@ -11,6 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.getValue
 import com.timetrack.app.ui.AppRoot
 import com.timetrack.app.ui.theme.TimeTrackTheme
 import kotlinx.coroutines.launch
@@ -23,11 +28,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        askForNotificationPermissionIfNeeded()
-        handleShortcutIntent(intent)
+        if (savedInstanceState == null) handleShortcutIntent(intent)
         keepShortcutsFresh()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                (application as TimeTrackApp).repository.observeRunningSession().collect {
+                    if (it != null) askForNotificationPermissionIfNeeded()
+                }
+            }
+        }
         setContent {
-            TimeTrackTheme {
+            val theme by (application as TimeTrackApp).preferences.theme.collectAsStateWithLifecycle()
+            TimeTrackTheme(darkTheme = theme == "dark" || (theme == "system" && isSystemInDarkTheme())) {
                 AppRoot()
             }
         }
@@ -57,8 +69,10 @@ class MainActivity : ComponentActivity() {
     private fun keepShortcutsFresh() {
         val repository = (application as TimeTrackApp).repository
         lifecycleScope.launch {
-            repository.observeRecentTasks(limit = 4).collect { tasks ->
-                Shortcuts.sync(this@MainActivity, tasks)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                repository.observeRecentTasks(limit = 4).collect { tasks ->
+                    Shortcuts.sync(this@MainActivity, tasks)
+                }
             }
         }
     }
@@ -74,6 +88,9 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
+            val prompts = getSharedPreferences("notification_prompt", MODE_PRIVATE)
+            if (prompts.getBoolean("asked", false)) return
+            prompts.edit().putBoolean("asked", true).apply()
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

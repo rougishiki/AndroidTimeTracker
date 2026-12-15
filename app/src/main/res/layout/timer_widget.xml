@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center_vertical"
+    android:padding="12dp" android:background="@drawable/widget_surface">
+    <TextView android:id="@+id/widget_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
+        android:textColor="#F2FFF9" android:textSize="16sp" android:text="@string/app_name" />
+    <Chronometer android:id="@+id/widget_clock" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textColor="#F2FFF9" android:textSize="24sp"
+        android:visibility="gone" />
+    <TextView android:id="@+id/widget_action" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="44dp" android:gravity="center_vertical"
+        android:textColor="#CBF9E4" android:textStyle="bold" android:textSize="14sp" android:text="@string/widget_open" />
+</LinearLayout>

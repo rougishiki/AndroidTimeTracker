@@ -31,6 +31,7 @@ object StatsPeriod {
         StatsMode.DAY -> day to day.plusDays(1)
         StatsMode.WEEK -> mondayOf(day).let { it to it.plusWeeks(1) }
         StatsMode.MONTH -> day.withDayOfMonth(1).let { it to it.plusMonths(1) }
+        StatsMode.YEAR -> day.withDayOfYear(1).let { it to it.plusYears(1) }
     }
 
     /** The period immediately before the one containing [day]. */
@@ -40,6 +41,7 @@ object StatsPeriod {
             StatsMode.DAY -> start.minusDays(1)
             StatsMode.WEEK -> start.minusWeeks(1)
             StatsMode.MONTH -> start.minusMonths(1)
+            StatsMode.YEAR -> start.minusYears(1)
         }
         return bounds(mode, anchor)
     }
@@ -57,6 +59,7 @@ object StatsPeriod {
             StatsMode.DAY -> anchor.plusDays(units)
             StatsMode.WEEK -> anchor.plusWeeks(units)
             StatsMode.MONTH -> anchor.plusMonths(units)
+            StatsMode.YEAR -> anchor.plusYears(units)
         }
     }
 

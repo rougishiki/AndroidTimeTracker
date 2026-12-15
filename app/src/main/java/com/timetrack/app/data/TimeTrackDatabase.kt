@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 
 @Database(
     entities = [Task::class, Session::class, Todo::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -32,7 +32,7 @@ abstract class TimeTrackDatabase : RoomDatabase() {
                     // Never fall back to a destructive migration: the tracking
                     // history only exists on the device, so a dropped table is
                     // unrecoverable data loss rather than an inconvenience.
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

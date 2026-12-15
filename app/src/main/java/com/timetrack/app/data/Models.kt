@@ -69,6 +69,7 @@ enum class StatsMode(val label: String) {
     DAY("日"),
     WEEK("周"),
     MONTH("月"),
+    YEAR("年"),
 }
 
 /** Aggregated totals over an arbitrary half-open window `[start, untilExclusive)`. */

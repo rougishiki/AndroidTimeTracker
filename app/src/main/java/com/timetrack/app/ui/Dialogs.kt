@@ -2,46 +2,46 @@ package com.timetrack.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimeInput
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.timetrack.app.data.SessionEdit
 import com.timetrack.app.data.SessionTimes
 import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.Task
+import com.timetrack.app.data.WallTime
 import com.timetrack.app.util.Fmt
 import java.time.LocalDate
 
@@ -73,6 +73,8 @@ fun TextInputDialog(
                 onValueChange = { value = it },
                 label = { Text(label) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (value.isNotBlank()) onConfirm(value.trim()) }),
             )
         },
         confirmButton = {
@@ -85,423 +87,216 @@ fun TextInputDialog(
     )
 }
 
-/**
- * Edits one interval as a date plus two times of day.
- *
- * The user is never asked to type a date: the end being earlier than the start
- * is read as the next day, so a session that ran past midnight is editable with
- * the same two fields as any other. An identical pair is refused rather than
- * turned into an invented 24 hours.
- *
- * [initialDay] anchors the times and is editable, because "I recorded this on
- * the wrong day" is the same class of mistake as a wrong time. Callers pass the
- * day the interval itself belongs to, never the day currently on screen: an
- * interval spanning midnight appears on two days, and anchoring on the viewed
- * one would silently shift it by a day the moment the user pressed save.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionTimeDialog(
-    title: String,
-    initialDay: LocalDate,
-    initialStartMinutes: Int,
-    initialEndMinutes: Int,
-    lengthOf: (LocalDate, Int, Int) -> Long?,
-    nameLabel: String? = null,
-    initialName: String = "",
-    note: String? = null,
-    onConfirm: (name: String, day: LocalDate, startMinutes: Int, endMinutes: Int) -> Unit,
+fun PickDate(label: String, date: LocalDate, onDate: (LocalDate) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    TextButton(onClick = {
+        android.app.DatePickerDialog(context, { _, y, month, d ->
+            onDate(LocalDate.of(y, month + 1, d))
+        }, date.year, date.monthValue - 1, date.dayOfMonth).show()
+    }) { Text("$label ${date.year}/${date.monthValue}/${date.dayOfMonth}") }
+}
+
+private fun parseTime(text: String): Int? {
+    val parts = text.trim().split(':', '：')
+    if (parts.size != 2) return null
+    val hour = parts[0].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+    val minute = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+    return hour * 60 + minute
+}
+
+@Composable
+fun RecordEditor(
+    vm: AppViewModel,
+    initialStart: Long,
+    initialEnd: Long,
+    record: SessionWithTask? = null,
+    taskId: Long? = null,
     onDismiss: () -> Unit,
 ) {
-    val startState = rememberTimePickerState(
-        initialHour = SessionTimes.hourOf(initialStartMinutes),
-        initialMinute = SessionTimes.minuteOf(initialStartMinutes),
-        is24Hour = true,
-    )
-    val endState = rememberTimePickerState(
-        initialHour = SessionTimes.hourOf(initialEndMinutes),
-        initialMinute = SessionTimes.minuteOf(initialEndMinutes),
-        is24Hour = true,
-    )
-    var name by rememberSaveable { mutableStateOf(initialName) }
-    var dayEpoch by rememberSaveable { mutableStateOf(initialDay.toEpochDay()) }
-    val day = LocalDate.ofEpochDay(dayEpoch)
-
-    val startMinutes = SessionTimes.toMinutes(startState.hour, startState.minute)
-    val endMinutes = SessionTimes.toMinutes(endState.hour, endState.minute)
-    val identical = startMinutes == endMinutes
-    val crosses = endMinutes < startMinutes
-    // Resolved through the caller's zone, so the preview equals what saving will
-    // store even on a daylight-saving day.
-    val length = lengthOf(day, startMinutes, endMinutes)
-    val lengthSuffix = length?.let { " · 共 ${Fmt.duration(it)}" }.orEmpty()
-
+    val originalStart = record?.startTime
+    val originalEnd = record?.let { it.endTime ?: initialEnd }
+    val first = vm.wallTime(initialStart)
+    val last = vm.wallTime(initialEnd)
+    var startDay by rememberSaveable { mutableStateOf(first.day.toEpochDay()) }
+    var endDay by rememberSaveable { mutableStateOf(last.day.toEpochDay()) }
+    var start by rememberSaveable { mutableStateOf(SessionTimes.label(first.minutes)) }
+    var end by rememberSaveable { mutableStateOf(SessionTimes.label(last.minutes)) }
+    var name by rememberSaveable { mutableStateOf(record?.taskName.orEmpty()) }
+    var submitted by remember { mutableStateOf(false) }
+    val error by vm.editError.collectAsStateWithLifecycle()
+    val sm = parseTime(start)
+    val em = parseTime(end)
+    val edit = if (sm != null && em != null) SessionEdit(WallTime(LocalDate.ofEpochDay(startDay), sm),
+        WallTime(LocalDate.ofEpochDay(endDay), em)) else null
+    val span = edit?.let { vm.preview(it, originalStart, originalEnd) }
+    LaunchedEffect(Unit) { vm.editError.value = null }
+    LaunchedEffect(error) { if (error != null) submitted = false }
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
+        onDismissRequest = { if (!submitted) onDismiss() },
+        title = { Text(if (record != null) "修改记录" else "补记时间") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (nameLabel != null) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text(nameLabel) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (record == null && taskId == null) {
+                    OutlinedTextField(name, { name = it }, label = { Text("任务名称") }, singleLine = true)
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { dayEpoch -= 1 }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "前一天",
-                        )
-                    }
-                    Text(
-                        text = "${Fmt.monthDay(day)} ${Fmt.weekdayShort(day)}",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
-                        textAlign = TextAlign.Center,
-                    )
-                    IconButton(onClick = { dayEpoch += 1 }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "后一天",
-                        )
-                    }
-                }
-
-                Text("开始", style = MaterialTheme.typography.labelSmall)
-                TimeInput(state = startState)
-
-                Text("结束", style = MaterialTheme.typography.labelSmall)
-                TimeInput(state = endState)
-
-                Text(
-                    text = when {
-                        identical -> "结束时间和开始时间相同，请改一个"
-                        crosses -> "结束早于开始，记为次日 ${SessionTimes.label(endMinutes)} 结束$lengthSuffix"
-                        else -> "同一天内$lengthSuffix"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (identical) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-
-                note?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                PickDate("开始日期", LocalDate.ofEpochDay(startDay)) { startDay = it.toEpochDay() }
+                TimeField("开始时间", start) { start = it }
+                PickDate("结束日期", LocalDate.ofEpochDay(endDay)) { endDay = it.toEpochDay() }
+                TimeField("结束时间", end) { end = it }
+                Text(error ?: span?.let { "共 ${Fmt.duration(it.endTime - it.startTime)}" } ?: "请输入有效的起止时间",
+                    color = if (error != null || span == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (record != null && record.endTime == null) Text("保存后结束这段计时")
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { onConfirm(name.trim(), day, startMinutes, endMinutes) },
-                enabled = !identical && (nameLabel == null || name.isNotBlank()),
-            ) { Text("保存") }
+            TextButton(enabled = !submitted && span != null && (record != null || taskId != null || name.isNotBlank()),
+                onClick = {
+                    submitted = true
+                    vm.editError.value = null
+                    vm.saveRecord(name, checkNotNull(edit), record?.id, taskId, originalEnd, onDismiss)
+                }) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(enabled = !submitted, onClick = onDismiss) { Text("取消") } },
     )
 }
 
-/**
- * The intervals behind one task's total on one day.
- *
- * The statistics screen only ever shows an aggregate, so a mistake in it is both
- * invisible and unfixable. This exposes the actual rows.
- */
 @Composable
-fun TaskSessionsDialog(
-    state: TaskSessionsState,
-    nowMillis: Long,
-    minutesOf: (Long) -> Int,
-    dayOf: (Long) -> LocalDate,
-    lengthOf: (LocalDate, Int, Int) -> Long?,
-    onRetime: (Long, LocalDate, Int, Int) -> Unit,
-    onDelete: (Long) -> Unit,
-    onAdd: (LocalDate, Int, Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
+private fun TimeField(label: String, value: String, change: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    OutlinedTextField(value, change, modifier = Modifier.fillMaxWidth(), label = { Text(label) },
+        placeholder = { Text("HH:mm") }, singleLine = true,
+        trailingIcon = {
+            TextButton(onClick = {
+                val minutes = parseTime(value) ?: 0
+                android.app.TimePickerDialog(context, { _, hour, minute ->
+                    change(SessionTimes.label(hour * 60 + minute))
+                }, minutes / 60, minutes % 60, true).show()
+            }) { Text("选择") }
+        })
+}
+
+@Composable
+fun TaskSessionsDialog(vm: AppViewModel, state: TaskSessionsState, now: Long) {
+    val undo by vm.undoAction.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<SessionWithTask?>(null) }
     var adding by remember { mutableStateOf(false) }
-    // Deleting an interval is the one genuinely irreversible action here, so it
-    // goes through a confirmation rather than firing on the first tap.
-    var deleting by remember { mutableStateOf<SessionWithTask?>(null) }
-
-    val total = state.sessions.sumOf { s ->
-        ((s.endTime ?: nowMillis).coerceAtLeast(s.startTime)) - s.startTime
-    }
-
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = vm::closeTaskSessions,
         title = { Text(state.taskName) },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "${Fmt.monthDay(state.day)} · ${state.sessions.size} 段 · 共 ${Fmt.duration(total)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-
-                if (state.sessions.isEmpty()) {
-                    Text(
-                        text = "这一天已经没有记录了。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                val dayStart = vm.dayStart(state.day)
+                val dayEnd = vm.dayStart(state.day.plusDays(1))
+                val dailyTotal = state.sessions.sumOf {
+                    (minOf(dayEnd, it.endTime ?: now) - maxOf(dayStart, it.startTime)).coerceAtLeast(0)
                 }
-
-                state.sessions.forEach { session ->
-                    SessionRow(
-                        session = session,
-                        nowMillis = nowMillis,
-                        minutesOf = minutesOf,
-                        onEdit = { editing = session },
-                        onDelete = { deleting = session },
-                    )
+                Text("${Fmt.monthDay(state.day)} · 当日 ${Fmt.duration(dailyTotal)}")
+                undo?.takeIf { it.label == "已删除记录" }?.let { action ->
+                    TextButton(onClick = { vm.undo(action) }) { Text("撤销删除") }
                 }
-
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { adding = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("补录时间段") }
+                state.sessions.forEach { record ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${Fmt.dateTime(record.startTime)}\n${record.endTime?.let { Fmt.dateTime(it) } ?: "计时中"}",
+                            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { editing = record }) { Icon(Icons.Filled.Edit, "编辑这段记录") }
+                        IconButton(onClick = { vm.deleteSession(record.id) }) { Icon(Icons.Filled.Delete, "删除这段记录") }
+                    }
+                }
+                TextButton(onClick = { adding = true }) { Text("补记同一任务") }
             }
         },
+        confirmButton = { TextButton(onClick = vm::closeTaskSessions) { Text("关闭") } },
     )
-
-    // The static footer that used to sit at the bottom of this dialog said two
-    // things. One — "an earlier end means the next day" — is already said inline
-    // by the editor the moment the two times cross. The other belongs where the
-    // user actually needs it: in front of the delete.
-    deleting?.let { session ->
-        val start = minutesOf(session.startTime)
-        val end = session.endTime?.let(minutesOf)
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("删除这一段？") },
-            text = {
-                Text(
-                    text = buildString {
-                        append(Fmt.monthDay(state.day))
-                        append("  ")
-                        append(SessionTimes.label(start))
-                        if (end != null) append(" – ${SessionTimes.label(end)}")
-                        append("\n删除后无法恢复，这一天的统计会同步减少。")
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDelete(session.id)
-                        deleting = null
-                    },
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("取消") }
-            },
-        )
+    editing?.let {
+        val capturedEnd = remember(it.id) { it.endTime ?: now }
+        RecordEditor(vm, it.startTime, capturedEnd, record = it) { editing = null }
     }
-
-    editing?.let { session ->
-        SessionTimeDialog(
-            title = "修改时间段",
-            // The interval's own day, not the day being viewed. See the note on
-            // SessionTimeDialog for why that distinction matters.
-            initialDay = dayOf(session.startTime),
-            initialStartMinutes = minutesOf(session.startTime),
-            initialEndMinutes = session.endTime?.let(minutesOf) ?: minutesOf(nowMillis),
-            lengthOf = lengthOf,
-            note = if (session.endTime == null) "这一段还在计时，填上结束时间就会停止。" else null,
-            onConfirm = { _, day, start, end ->
-                onRetime(session.id, day, start, end)
-                editing = null
-            },
-            onDismiss = { editing = null },
-        )
-    }
-
     if (adding) {
-        SessionTimeDialog(
-            title = "补记一段",
-            initialDay = state.day,
-            // A plausible hour ending just now, which is what a forgotten
-            // interval usually looks like.
-            initialStartMinutes = (minutesOf(nowMillis) - 60).coerceAtLeast(0),
-            initialEndMinutes = minutesOf(nowMillis),
-            lengthOf = lengthOf,
-            onConfirm = { _, day, start, end ->
-                onAdd(day, start, end)
-                adding = false
-            },
-            onDismiss = { adding = false },
-        )
+        val end = remember { minOf(now, vm.dayStart(state.day.plusDays(1))) }
+        RecordEditor(vm, maxOf(vm.dayStart(state.day), end - 1_800_000L), end, taskId = state.taskId) { adding = false }
     }
 }
 
 @Composable
-private fun SessionRow(
-    session: SessionWithTask,
-    nowMillis: Long,
-    minutesOf: (Long) -> Int,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val start = minutesOf(session.startTime)
-    val end = session.endTime?.let(minutesOf)
-    val length = ((session.endTime ?: nowMillis).coerceAtLeast(session.startTime)) - session.startTime
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (end != null) {
-                    "${SessionTimes.label(start)} – ${SessionTimes.label(end)}"
-                } else {
-                    "${SessionTimes.label(start)} – 进行中"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                text = buildString {
-                    append(Fmt.duration(length))
-                    if (end != null && end < start) append(" · 次日结束")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        IconButton(onClick = onEdit) {
-            Icon(Icons.Filled.Edit, contentDescription = "修改")
-        }
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Filled.Delete, contentDescription = "删除")
-        }
-    }
-}
-
-/**
- * Rename, archive and restore.
- *
- * Renaming onto a name that is already taken merges the two tasks, which is the
- * only way to repair a statistics list split by near-identical names — and the
- * reason there is no delete here at all: statistics reference tasks by id, so
- * deleting one would silently drop its history out of every report.
- */
-@Composable
-fun TaskAdminDialog(
-    tasks: List<Task>,
-    onRename: (Task, String) -> Unit,
-    onArchive: (Task, Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
+fun TaskAdminDialog(vm: AppViewModel, tasks: List<Task>, onDismiss: () -> Unit) {
+    val undo by vm.undoAction.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf<Task?>(null) }
     var renaming by remember { mutableStateOf<Task?>(null) }
-    val active = tasks.filterNot { it.archived }
-    val archived = tasks.filter { it.archived }
-
+    var merge by remember { mutableStateOf<Pair<Task, String>?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("管理任务") },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                // The paragraph explaining merging used to sit here. Renaming
-                // onto a taken name already answers with "已合并到「X」", so the
-                // paragraph was pre-empting a message the user will actually see.
-                if (active.isEmpty()) {
-                    Text(
-                        text = "还没有任何任务。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(query, { query = it }, label = { Text("搜索任务") }, singleLine = true)
+                undo?.takeIf { it.label.startsWith("已归档") }?.let { action ->
+                    TextButton(onClick = { vm.undo(action) }) { Text("撤销归档") }
                 }
-                active.forEach { task ->
-                    TaskAdminRow(
-                        task = task,
-                        onRename = { renaming = task },
-                        onArchive = { onArchive(task, true) },
-                    )
-                }
-
-                if (archived.isNotEmpty()) {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    Text(
-                        text = "已归档 ${archived.size} 个（不出现在计时页）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    archived.forEach { task ->
-                        TaskAdminRow(
-                            task = task,
-                            onRename = { renaming = task },
-                            onArchive = { onArchive(task, false) },
-                        )
+                tasks.filter { it.name.contains(query, true) }.forEach { task ->
+                    HorizontalDivider()
+                    Text(task.name, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium)
+                    Text(listOfNotNull(task.category.takeIf(String::isNotBlank), task.tags.takeIf(String::isNotBlank), "已归档".takeIf { task.archived },
+                        "已置顶".takeIf { task.pinnedAt > 0 }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = { editing = task }) { Text("外观与目标") }
+                        TextButton(onClick = { renaming = task }) { Text("重命名") }
+                        TextButton(onClick = { vm.setTaskArchived(task, !task.archived) }) { Text(if (task.archived) "恢复" else "归档") }
                     }
                 }
             }
         },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
-
-    renaming?.let { task ->
-        TextInputDialog(
-            title = "重命名任务",
-            label = "任务名",
-            initial = task.name,
-            onConfirm = {
-                onRename(task, it)
-                renaming = null
-            },
-            onDismiss = { renaming = null },
-        )
+    editing?.let { task ->
+        var pin by remember { mutableStateOf(task.pinnedAt > 0) }
+        var category by remember { mutableStateOf(task.category) }
+        var tags by remember { mutableStateOf(task.tags) }
+        var symbol by remember { mutableStateOf(task.symbol) }
+        var goal by remember { mutableStateOf(task.dailyGoalMinutes.toString()) }
+        var color by remember { mutableStateOf(task.colorArgb) }
+        val colors = listOf(0xFF287E73, 0xFF5266C0, 0xFF995786, 0xFFAA632B, 0xFF60737C, 0xFF498648)
+        AlertDialog(onDismissRequest = { editing = null }, title = { Text(task.name) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("固定在常用任务", Modifier.weight(1f))
+                        Switch(pin, { pin = it })
+                    }
+                    OutlinedTextField(category, { category = it.take(24) }, label = { Text("分类") }, singleLine = true)
+                    OutlinedTextField(tags, { tags = it.take(128) }, label = { Text("标签，用逗号分隔") }, singleLine = true)
+                    OutlinedTextField(symbol, { symbol = it }, label = { Text("图标（键入一个表情）") },
+                        singleLine = true, isError = symbol.codePointCount(0, symbol.length) > 8)
+                    OutlinedTextField(goal, { if (it.length <= 4) goal = it }, label = { Text("每日目标（分钟，0 为关闭）") }, singleLine = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        colors.forEachIndexed { index, value ->
+                            IconButton(onClick = { color = value.toInt() }) {
+                                Text(if (color == value.toInt()) "✓" else "●", color = Color(value.toInt()),
+                                    modifier = Modifier.semantics { contentDescription = "配色 ${index + 1}" })
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = {
+                    TextButton(enabled = goal.toIntOrNull() in 0..1440 && symbol.codePointCount(0, symbol.length) <= 8, onClick = {
+                    vm.updateAppearance(task, pin, category, symbol, color, goal.toInt(), tags)
+                    editing = null
+                }) { Text("保存") }
+            }, dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
     }
-}
-
-@Composable
-private fun TaskAdminRow(
-    task: Task,
-    onRename: () -> Unit,
-    onArchive: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = task.name,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.width(4.dp))
-        TextButton(onClick = onRename) { Text("重命名") }
-        TextButton(onClick = onArchive) {
-            Text(if (task.archived) "恢复" else "归档")
-        }
+    renaming?.let { task ->
+        TextInputDialog("重命名任务", "任务名称", task.name, onConfirm = { name ->
+            renaming = null
+            if (tasks.any { it.id != task.id && it.name.equals(name, true) }) merge = task to name
+            else vm.renameTask(task, name)
+        }, onDismiss = { renaming = null })
+    }
+    merge?.let { (task, name) ->
+        AlertDialog(onDismissRequest = { merge = null }, title = { Text("合并任务？") },
+            text = { Text("「${task.name}」的计时记录将移到「$name」。") },
+            confirmButton = { TextButton(onClick = { vm.renameTask(task, name); merge = null }) { Text("合并") } },
+            dismissButton = { TextButton(onClick = { merge = null }) { Text("取消") } })
     }
 }

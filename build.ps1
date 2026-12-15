@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     构建 TimeTrack APK。
 
@@ -17,17 +17,28 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# TimeTrack 目录的上一级（即「安卓时间管理」）
+# TimeTrack 目录的上一级，同时包含 .toolchain
 $root = Split-Path -Parent $PSScriptRoot
 $toolchain = Join-Path $root '.toolchain'
 
-$env:JAVA_HOME = 'D:\Dev\JDK\jdk-21'
-$env:ANDROID_HOME = Join-Path $toolchain 'android-sdk'
+if (-not $env:JAVA_HOME) {
+    $java = Get-Command javac.exe -ErrorAction SilentlyContinue
+    if ($java) { $env:JAVA_HOME = Split-Path -Parent (Split-Path -Parent $java.Source) }
+}
+if (-not $env:ANDROID_HOME) {
+    $localSdk = Join-Path $toolchain 'android-sdk'
+    $env:ANDROID_HOME = if (Test-Path -LiteralPath $localSdk) { $localSdk }
+        elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT }
+        else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+}
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-home'
+if (-not $env:GRADLE_USER_HOME -and (Test-Path -LiteralPath $toolchain)) {
+    $env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-home'
+}
 
-foreach ($p in @($env:JAVA_HOME, $env:ANDROID_HOME, $env:GRADLE_USER_HOME)) {
-    if (-not (Test-Path $p)) { throw "缺少必要路径：$p" }
+if (-not $env:JAVA_HOME) { throw '找不到 JDK，请配置 JAVA_HOME 或将 javac 加入 PATH。' }
+foreach ($p in @($env:JAVA_HOME, $env:ANDROID_HOME)) {
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少必要路径：$p" }
 }
 
 # 优先用本地已装好的 Gradle；找不到才退回工程自带的 wrapper

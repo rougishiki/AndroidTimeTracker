@@ -1,46 +1,42 @@
 package com.timetrack.app.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -49,612 +45,213 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.data.Todo
 import com.timetrack.app.data.TodoPeriod
 import com.timetrack.app.data.TodoScope
-import com.timetrack.app.ui.theme.Radius
-import com.timetrack.app.ui.theme.Space
 import com.timetrack.app.util.Fmt
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.roundToInt
 
-/**
- * The todo tab.
- *
- * One screen holds both lists because they belong together: the daily view shows
- * the week's items underneath the day's own, so a weekly item can be ticked off
- * from whichever view the user happens to be in. Ticking it finishes it for the
- * whole week, which is what "I finished one of this week's things today" means.
- */
 @Composable
-fun TodoScreen(vm: TodoViewModel) {
+fun TodoScreen(vm: TodoViewModel, timer: AppViewModel) {
     val mode by vm.mode.collectAsStateWithLifecycle()
     val dayKey by vm.dayKey.collectAsStateWithLifecycle()
     val dayTodos by vm.dayTodos.collectAsStateWithLifecycle()
     val weekTodos by vm.weekTodos.collectAsStateWithLifecycle()
     val openDays by vm.openDays.collectAsStateWithLifecycle()
     val openWeeks by vm.openWeeks.collectAsStateWithLifecycle()
-    val pickerMonth by vm.pickerMonth.collectAsStateWithLifecycle()
-
-    var showDayPicker by rememberSaveable { mutableStateOf(false) }
-    var showWeekPicker by rememberSaveable { mutableStateOf(false) }
-    var addingWeekItem by rememberSaveable { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<Todo?>(null) }
-
-    val onToday = vm.isOnToday()
-    val currentWeek = weekTodos
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = Space.pageH, vertical = Space.pageV),
-        verticalArrangement = Arrangement.spacedBy(Space.xl),
-    ) {
-        // The mode switch and the period navigator are one block of chrome, so
-        // they sit close together; the block gap goes between them and the list.
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(Space.xs),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    ModeSwitch(mode = mode, onSelect = { vm.setMode(it) })
-                }
-                // Beside the mode switch rather than on a row of its own: giving a
-                // single secondary action its own row spends a whole line of the
-                // screen on something rarely pressed.
-                if (!onToday || mode == TodoScope.WEEK) {
-                    TextButton(onClick = { vm.goToToday() }) { Text("回到今天") }
-                }
-            }
-
-            PeriodNavigator(
-                label = if (mode == TodoScope.DAY) {
-                    vm.dayLabel(dayKey)
-                } else {
-                    currentWeek?.let { vm.weekLabel(it.weekKey) } ?: "正在载入…"
-                },
-                onPrev = { vm.shift(-1) },
-                onNext = { vm.shift(1) },
-                onPick = {
-                    if (mode == TodoScope.DAY) showDayPicker = true else showWeekPicker = true
-                },
-            )
-        }
-
-        when (mode) {
-            TodoScope.DAY -> {
-                val day = dayTodos
-                if (day == null) {
-                    LoadingText()
-                } else {
-                    TodoListCard(
-                        title = dayListTitle(dayKey, vm),
-                        items = day.own,
-                        vm = vm,
-                        inputHint = "今天要做什么？",
-                        emptyHint = "今天还没有待办，在上面输入一条。",
-                        onSubmit = { vm.add(it) },
-                        onRename = { renaming = it },
-                    )
-                    WeekSection(
-                        items = day.weekOpen,
-                        doneThatDay = day.weekDoneThatDay,
-                        vm = vm,
-                        onAdd = { addingWeekItem = true },
-                        onRename = { renaming = it },
-                    )
-                }
-            }
-
-            TodoScope.WEEK -> {
-                val week = currentWeek
-                if (week == null) {
-                    LoadingText()
-                } else {
-                    TodoListCard(
-                        title = "本周",
-                        items = week.items,
-                        vm = vm,
-                        inputHint = "这周要完成什么？",
-                        emptyHint = "本周还没有待办，在上面输入一条。",
-                        onSubmit = { vm.add(it) },
-                        onRename = { renaming = it },
-                    )
-                }
-            }
-        }
-
-        // The three-line explanation that used to sit here now lives in the help
-        // dialog, reachable from the timer screen's ⓘ.
-    }
-
-    if (showDayPicker) {
-        DayPickerDialog(
-            month = pickerMonth,
-            selectedDayKey = dayKey,
-            todayKey = vm.todayKey(),
-            openDays = openDays,
-            onShowMonth = { vm.showMonth(it) },
-            onSelect = { vm.selectDay(it); showDayPicker = false },
-            onDismiss = { showDayPicker = false },
-        )
-    }
-
-    if (showWeekPicker) {
-        WeekPickerDialog(
-            month = pickerMonth,
-            selectedWeekKey = currentWeek?.weekKey,
-            openWeeks = openWeeks,
-            onShowMonth = { vm.showMonth(it) },
-            onSelect = { vm.selectDay(it); showWeekPicker = false },
-            onDismiss = { showWeekPicker = false },
-        )
-    }
-
-    if (addingWeekItem) {
-        TextInputDialog(
-            title = "添加到本周",
-            label = "这周要完成什么？",
-            initial = "",
-            onConfirm = { vm.addToWeek(it); addingWeekItem = false },
-            onDismiss = { addingWeekItem = false },
-        )
-    }
-
-    renaming?.let { todo ->
-        TextInputDialog(
-            title = "重命名",
-            label = "待办内容",
-            initial = todo.title,
-            onConfirm = { vm.rename(todo, it); renaming = null },
-            onDismiss = { renaming = null },
-        )
-    }
-}
-
-/** `今天` / `昨天` / `10月3日`, so the block heading names the day it shows. */
-private fun dayListTitle(dayKey: String, vm: TodoViewModel): String {
-    val date = TodoPeriod.parseDayKey(dayKey)
-    val today = TodoPeriod.parseDayKey(vm.todayKey())
-    return when (date) {
-        today -> "今天"
-        today.minusDays(1) -> "昨天"
-        else -> Fmt.monthDay(date)
-    }
-}
-
-@Composable
-private fun LoadingText() {
-    Text(
-        text = "正在载入…",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun ModeSwitch(mode: TodoScope, onSelect: (TodoScope) -> Unit) {
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        // Named by granularity, matching the statistics screen. These used to read
-        // "今天"/"本周", which sounded like two different pages rather than the two
-        // windows the statistics screen already calls 日 and 周.
-        val options = listOf(TodoScope.DAY to "日", TodoScope.WEEK to "周")
-        options.forEachIndexed { index, (scope, label) ->
-            SegmentedButton(
-                selected = mode == scope,
-                onClick = { onSelect(scope) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                // No tick. Material shows one on the selected segment by default,
-                // which suits a multi-select filter but reads as "confirmed" on a
-                // two-way view switch.
-                icon = {},
-                label = { Text(label) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun PeriodNavigator(
-    label: String,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onPick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onPrev) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一期")
-        }
-        Text(
-            text = label,
-            modifier = Modifier
-                .weight(1f)
-                .clickable(onClick = onPick)
-                .padding(vertical = 8.dp),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        IconButton(onClick = onPick) {
-            Icon(Icons.Filled.DateRange, contentDescription = "选择日期")
-        }
-        IconButton(onClick = onNext) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一期")
-        }
-    }
-}
-
-@Composable
-private fun TodoInput(hint: String, onSubmit: (String) -> Unit) {
-    var value by rememberSaveable { mutableStateOf("") }
-    val focusManager = LocalFocusManager.current
-
-    fun submit() {
-        val text = value.trim()
-        if (text.isEmpty()) return
-        onSubmit(text)
-        value = ""
-        focusManager.clearFocus()
-    }
-
-    // A bare row rather than an outlined field: inside a card, a second box drawn
-    // around the input reads as a box inside a box. The placeholder does the
-    // labelling, and unlike a floating label it gets out of the way once there is
-    // something to read.
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = Space.lg, end = Space.sm, top = Space.sm, bottom = Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = { value = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-            )
-        }
-        if (value.isNotBlank()) {
-            IconButton(onClick = { submit() }) {
-                Icon(Icons.Filled.Check, contentDescription = "添加")
-            }
-        }
-    }
-}
-
-/**
- * One list, one card, with the add row as its first line.
- *
- * A list of things to do *is* an object, so it earns a container — the earlier
- * version went too far in the other direction and left the page as one
- * undifferentiated column. Putting the input *inside* the card is what makes it
- * read as "this is the list" rather than as decoration around a list, and it
- * means the page has exactly one place to type.
- *
- * Unfinished items come first — the DAO already orders them that way — and the
- * finished ones sit below a divider rather than disappearing, so the day still
- * shows what it got done.
- */
-@Composable
-private fun TodoListCard(
-    title: String,
-    items: List<Todo>,
-    vm: TodoViewModel,
-    inputHint: String,
-    emptyHint: String,
-    onSubmit: (String) -> Unit,
-    onRename: (Todo) -> Unit,
-) {
-    val open = items.filter { it.doneAt == null }
+    val month by vm.pickerMonth.collectAsStateWithLifecycle()
+    val timed by timer.todoTime.collectAsStateWithLifecycle()
+    val active by timer.running.collectAsStateWithLifecycle()
+    val yesterday by vm.yesterday.collectAsStateWithLifecycle()
+    var picker by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var add by remember { mutableStateOf(false) }
+    var addWeek by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Todo?>(null) }
+    var options by remember { mutableStateOf<Todo?>(null) }
+    val daily = dayTodos?.takeIf { it.dayKey == dayKey }
+    val weekly = weekTodos?.takeIf { it.weekKey == TodoPeriod.weekKey(TodoPeriod.parseDayKey(dayKey)) }
+    val items = if (mode == TodoScope.DAY) daily?.own.orEmpty() else weekly?.items.orEmpty()
     val done = items.filter { it.doneAt != null }
+    val pending = items.filter { it.doneAt == null }
+    val today = vm.isOnToday()
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.lg, vertical = Space.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(Space.sm))
-                Text(
-                    text = if (open.isEmpty() && done.isNotEmpty()) {
-                        "全部完成"
-                    } else {
-                        "还剩 ${open.size} 项"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            TodoInput(hint = inputHint, onSubmit = onSubmit)
-
-            // One rule, not two: the header, the input and the items are one
-            // object, and a line above *and* below the input was furniture.
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            if (items.isEmpty()) {
-                Text(
-                    text = emptyHint,
-                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.lg),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            open.forEach { todo ->
-                TodoRow(todo = todo, vm = vm, onRename = { onRename(todo) })
-            }
-
-            if (done.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.lg),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                Text(
-                    text = "已完成 ${done.size} 项",
-                    modifier = Modifier.padding(
-                        start = Space.lg,
-                        end = Space.lg,
-                        top = Space.md,
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                done.forEach { todo ->
-                    TodoRow(todo = todo, vm = vm, onRename = { onRename(todo) })
-                }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("待办", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            if (!today) TextButton(onClick = vm::goToToday) { Text("回到今天") }
+            TextButton(onClick = { add = true }) { Text("＋ 添加") }
+        }
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            TodoScope.entries.forEachIndexed { index, scope ->
+                SegmentedButton(selected = mode == scope, onClick = { vm.setMode(scope) },
+                    shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {},
+                    label = { Text(if (scope == TodoScope.DAY) "日" else "周") })
             }
         }
-    }
-}
+        Row(Modifier.fillMaxWidth().pointerInput(mode, dayKey) {
+            var distance = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { distance = 0f },
+                onDragEnd = { if (kotlin.math.abs(distance) > 48.dp.toPx()) vm.shift(if (distance < 0) 1 else -1) },
+                onHorizontalDrag = { change, amount -> change.consume(); distance += amount },
+            )
+        }, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.shift(-1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一期") }
+            TextButton(onClick = { picker = true }, modifier = Modifier.weight(1f)) {
+                val label = if (mode == TodoScope.DAY) vm.dayLabel(dayKey) else weekly?.let { vm.weekLabel(it.weekKey) } ?: "正在载入"
+                AnimatedContent(label, label = "待办日期") { Text(it) }
+            }
+            IconButton(onClick = { vm.shift(1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一期") }
+        }
+        Text("已完成 ${done.size} / ${items.size}", style = MaterialTheme.typography.labelMedium)
+        if (pending.isEmpty()) Text(if (done.isEmpty()) "这里还没有待办" else "这一期的待办都完成了",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        pending.forEach { todo ->
+            key(todo.id) { ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id], { editing = todo }, { options = todo }) }
+        }
+        if (done.isNotEmpty()) {
+            TextButton(onClick = { expanded = !expanded }) { Text("已完成 ${done.size} 项 ${if (expanded) "▴" else "▾"}") }
+            if (expanded) done.forEach { todo ->
+                key(todo.id) { ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id], { editing = todo }, { options = todo }) }
+            }
+        }
 
-/**
- * The week's items as seen from one day: whatever was still open, and a note of
- * what that day finished.
- *
- * Collapsible because a full week can run long, and the daily list must stay
- * readable next to it.
- */
-@Composable
-private fun WeekSection(
-    items: List<Todo>,
-    doneThatDay: List<Todo>,
-    vm: TodoViewModel,
-    onAdd: () -> Unit,
-    onRename: (Todo) -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-
-    // Outlined rather than filled, and the same shape as the daily list: the day
-    // is the main object, the week is context for it. One step quieter, not a
-    // different kind of thing.
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = Space.lg, end = Space.sm, top = Space.sm, bottom = Space.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "本周",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(Space.sm))
-                Text(
-                    text = if (items.isEmpty()) "没有未完成的" else "还剩 ${items.size} 项",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // The page has one add control now. A second bare "+" up here made
-                // the user guess which one added what, so this one is labelled.
-                TextButton(onClick = onAdd) { Text("添加") }
-                IconButton(onClick = { expanded = !expanded }) {
-                    Icon(
-                        imageVector = if (expanded) {
-                            Icons.Filled.KeyboardArrowUp
-                        } else {
-                            Icons.Filled.KeyboardArrowDown
-                        },
-                        contentDescription = if (expanded) "收起" else "展开",
-                    )
+        if (mode == TodoScope.DAY) {
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("本周待办", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { addWeek = true }) { Text("＋ 添加") }
+            }
+            val week = daily?.weekOpen.orEmpty()
+            if (week.isEmpty()) Text("当日没有未完成的周待办", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            (week + daily?.weekDoneThatDay.orEmpty()).forEach { todo ->
+                key(todo.id) {
+                    if (today) ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id], { editing = todo }, { options = todo })
+                    else Text(if (todo.doneAt == null) "○  ${todo.title}" else "✓  ${todo.title}", Modifier.padding(vertical = 6.dp))
                 }
             }
-
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (items.isEmpty() && doneThatDay.isEmpty()) {
-                    Text(
-                        text = "本周还没有待办。添加一条，它会在这一周每天都出现。",
-                        modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.lg),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                items.forEach { todo ->
-                    TodoRow(todo = todo, vm = vm, onRename = { onRename(todo) })
-                }
-                if (doneThatDay.isNotEmpty()) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = Space.lg),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    Text(
-                        text = "当天完成的本周事项",
-                        modifier = Modifier.padding(
-                            start = Space.lg,
-                            end = Space.lg,
-                            top = Space.md,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    doneThatDay.forEach { todo ->
-                        TodoRow(todo = todo, vm = vm, onRename = { onRename(todo) })
+            val prior = yesterday.filter { it.doneAt == null }
+            if (today && prior.isNotEmpty()) {
+                HorizontalDivider()
+                Text("昨天未完成", style = MaterialTheme.typography.titleMedium)
+                prior.forEach { todo ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(todo.title, Modifier.weight(1f))
+                        TextButton(onClick = { vm.moveTo(todo, timer.today()) }) { Text("移到今天") }
                     }
                 }
             }
         }
     }
+
+    if (picker) {
+        if (mode == TodoScope.DAY) DayPickerDialog(month, dayKey, vm.todayKey(), openDays, vm::showMonth,
+            { vm.selectDay(it); picker = false }, { picker = false })
+        else WeekPickerDialog(month, weekly?.weekKey, openWeeks, vm::showMonth,
+            { vm.selectDay(it); picker = false }, { picker = false })
+    }
+    if (add || addWeek) TextInputDialog(
+        if (addWeek || mode == TodoScope.WEEK) "添加周待办" else "添加日待办", "要做什么？", "",
+        onConfirm = { if (addWeek) vm.addToWeek(it) else vm.add(it); add = false; addWeek = false },
+        onDismiss = { add = false; addWeek = false },
+    )
+    editing?.let { todo ->
+        TextInputDialog("编辑待办", "内容", todo.title,
+            onConfirm = { vm.rename(todo, it); editing = null }, onDismiss = { editing = null })
+    }
+    options?.let { todo ->
+        AlertDialog(onDismissRequest = { options = null }, title = { Text(todo.title) },
+            text = {
+                Column {
+                    TextButton(onClick = { vm.moveToNext(todo); options = null }) {
+                        Text(if (todo.scope == TodoScope.DAY) "移到下一天" else "移到下一周")
+                    }
+                    TextButton(onClick = { vm.moveBy(todo, -1); options = null }) { Text("上移") }
+                    TextButton(onClick = { vm.moveBy(todo, 1); options = null }) { Text("下移") }
+                    TextButton(onClick = { vm.setRepeating(todo, true); options = null }) {
+                        Text(if (todo.scope == TodoScope.DAY) "每天重复" else "每周重复")
+                    }
+                    TextButton(onClick = { vm.setRepeating(todo, false); options = null }) { Text("停止重复") }
+                    TextButton(onClick = { vm.delete(todo); options = null }) { Text("删除") }
+                }
+            }, confirmButton = { TextButton(onClick = { options = null }) { Text("关闭") } })
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TodoRow(todo: Todo, vm: TodoViewModel, onRename: () -> Unit) {
+private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, active: Boolean, millis: Long?,
+    edit: () -> Unit, options: () -> Unit) {
     val tap = rememberFirmTap()
+    val step = with(LocalDensity.current) { 56.dp.toPx() }
     val done = todo.doneAt != null
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                tap()
-                vm.delete(todo)
-                true
-            } else {
-                false
-            }
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
+    val swipe = rememberSwipeToDismissBoxState()
+    LaunchedEffect(swipe.currentValue) {
+        if (swipe.currentValue == SwipeToDismissBoxValue.EndToStart) { tap(); vm.delete(todo); swipe.reset() }
+    }
+    SwipeToDismissBox(state = swipe, enableDismissFromStartToEnd = false,
         backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = "删除",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-        },
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.control))
-                .combinedClickable(
-                    onClick = {
-                        tap()
-                        vm.toggle(todo)
-                    },
-                    onLongClick = onRename,
-                ),
-            shape = RoundedCornerShape(Radius.control),
-            // Opaque, and the same colour as the card it sits on. It was
-            // transparent, which let the swipe-to-delete background show through
-            // and painted every row pink with a bin on it. The delete layer is
-            // meant to be revealed by a swipe, not to be permanently on display.
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (done) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "已完成",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(24.dp),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = 1.5.dp,
-                                color = MaterialTheme.colorScheme.outline,
-                                shape = CircleShape,
-                            ),
-                    )
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(end = 12.dp),
+                contentAlignment = Alignment.CenterEnd) { Icon(Icons.Filled.Delete, "删除") }
+        }) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).toggleable(done, role = Role.Checkbox,
+                    onValueChange = { tap(); vm.toggle(todo) }), contentAlignment = Alignment.Center) {
+                    Crossfade(done, label = "待办完成") { checked ->
+                        if (checked) Icon(Icons.Filled.CheckCircle, null)
+                        else Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(20.dp).border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                        }
+                    }
                 }
-                Spacer(Modifier.width(Space.md))
-                Text(
-                    text = todo.title,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                    color = if (done) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f).clickable(onClickLabel = "编辑待办", onClick = edit)
+                    .padding(vertical = 6.dp)) {
+                    Text(todo.title, textDecoration = if (done) TextDecoration.LineThrough else null)
+                    val detail = listOfNotNull(
+                        "计时中".takeIf { active },
+                        millis?.takeIf { it > 0 }?.let { Fmt.duration(it) },
+                        "重复".takeIf { todo.repeatEvery > 0 || todo.repeatedFrom != null },
+                    ).joinToString(" · ")
+                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!done && !active) IconButton(onClick = { tap(); timer.startTodo(todo) }) { Icon(Icons.Filled.PlayArrow, "开始待办计时") }
+                IconButton(onClick = options, modifier = Modifier.pointerInput(todo.id) {
+                    var travel = 0f
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { travel = 0f },
+                        onDragEnd = {
+                            if (kotlin.math.abs(travel) >= step / 2) {
+                                vm.moveBy(todo, (travel / step).roundToInt().let { if (it == 0) if (travel > 0) 1 else -1 else it })
+                            }
+                        },
+                        onDrag = { change, amount -> change.consume(); travel += amount.y },
+                    )
+                }) { Icon(Icons.Filled.MoreVert, "待办选项。长按拖动排序") }
             }
         }
     }
