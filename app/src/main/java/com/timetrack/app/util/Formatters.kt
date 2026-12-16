@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** All user-facing time formatting lives here so screens stay declarative. */
 object Fmt {
@@ -13,14 +14,14 @@ object Fmt {
     private val DATE_ONLY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
     private val TIME_ONLY: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
-    /** Elapsed time for the big running display: `12:34`, or `1:02:03` past an hour. */
+    /** Elapsed time with a fixed hours, minutes, and seconds layout. */
     fun clock(millis: Long): String {
         val safe = if (millis < 0) 0 else millis
         val total = safe / 1000
         val h = total / 3600
         val m = (total % 3600) / 60
         val s = total % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+        return String.format(Locale.ROOT, "%02d:%02d:%02d", h, m, s)
     }
 
     /** Human duration for lists and totals, e.g. `1小时23分` / `5分20秒` / `42秒`. */

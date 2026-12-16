@@ -23,8 +23,8 @@ android {
         applicationId = "com.timetrack.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "2.0.0"
+        versionCode = 13
+        versionName = "2.1.0"
         testInstrumentationRunner = "com.timetrack.app.BackupSmokeRunner"
         vectorDrawables { useSupportLibrary = true }
     }

@@ -25,6 +25,7 @@ import com.timetrack.app.data.TodoRepository
 import com.timetrack.app.util.Exporter
 import java.time.LocalDate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -61,6 +62,15 @@ data class TaskSessionsState(
     val sessions: List<SessionWithTask>,
 )
 
+data class LoadedTimer(val session: SessionWithTask?)
+
+sealed interface CaptureStatus {
+    data object Editing : CaptureStatus
+    data object Saving : CaptureStatus
+    data object Started : CaptureStatus
+    data class Failed(val reason: String) : CaptureStatus
+}
+
 /** Coordinates timer actions, date selection, and the visible review. */
 class AppViewModel(
     private val repo: TimeTrackRepository,
@@ -78,8 +88,10 @@ class AppViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), System.currentTimeMillis())
 
-    val running: StateFlow<SessionWithTask?> = repo.observeRunningSession()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    /** Null until Room has reported whether or not a timer is running. */
+    val running: StateFlow<LoadedTimer?> = repo.observeRunningSession()
+        .map { LoadedTimer(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /**
      * The running interval once it has been going long enough to look forgotten,
@@ -94,7 +106,7 @@ class AppViewModel(
      */
     val longRunning: StateFlow<SessionWithTask?> =
         combine(running, now, preferences.reminder) { current, stamp, hours ->
-            current?.takeIf {
+            current?.session?.takeIf {
                 hours > 0 && SessionTimes.isProbablyForgotten(it.startTime, stamp, hours * 3_600_000L)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -112,9 +124,9 @@ class AppViewModel(
     val customRange = selectedRange.asStateFlow()
     private val followsToday = MutableStateFlow(true)
     val calendarDay = now.map { repo.today() }.distinctUntilChanged()
-    private val reviewDates = combine(_statsDate, _statsMode, selectedRange, calendarDay, followsToday) { date, mode, custom, today, follows ->
+    val reviewDates = combine(_statsDate, _statsMode, selectedRange, calendarDay, followsToday) { date, mode, custom, today, follows ->
         reviewWindow(mode, if (follows) today else date, today, custom)
-    }.distinctUntilChanged()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), reviewWindow(StatsMode.DAY, repo.today(), repo.today(), null))
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val review: StateFlow<ReviewData?> = reviewDates.flatMapLatest { window ->
@@ -179,20 +191,52 @@ class AppViewModel(
 
     fun clearUndo(action: UndoAction) { if (_undo.value === action) _undo.value = null }
 
-    fun startNew(rawName: String) = startTimer(name = rawName)
-    fun startExisting(task: Task, ago: Int = 0) = startTimer(id = task.id, ago = ago)
+    private val _capture = MutableStateFlow<CaptureStatus>(CaptureStatus.Editing)
+    val capture = _capture.asStateFlow()
+
+    fun submitCapture(rawName: String) {
+        if (rawName.isBlank() || _capture.value == CaptureStatus.Saving) return
+        _capture.value = CaptureStatus.Saving
+        viewModelScope.launch {
+            editLock.withLock {
+                _capture.value = try {
+                    changeTimer(name = rawName)
+                    CaptureStatus.Started
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    CaptureStatus.Failed(e.message ?: "无法开始计时")
+                }
+            }
+        }
+    }
+
+    fun clearCaptureResult() {
+        if (_capture.value != CaptureStatus.Saving) _capture.value = CaptureStatus.Editing
+    }
+
+    fun startExisting(task: Task, ago: Int = 0, onStarted: () -> Unit) =
+        startTimer(id = task.id, ago = ago, onStarted = onStarted)
     fun startTaskById(taskId: Long) = startTimer(id = taskId)
     fun startTodo(todo: Todo) = startTimer(name = todo.title, todoId = todo.id)
 
-    private fun startTimer(name: String? = null, id: Long? = null, ago: Int = 0, todoId: Long? = null) =
-        write("无法开始计时") {
-            val change = repo.changeTimer(name, id, ago, todoId) ?: return@write
-            if (change.before != null) {
-                _undo.value = UndoAction("已切换任务") { repo.undoTimer(change) }
-            } else {
-                _undo.value = null
-            }
-        }
+    private fun startTimer(
+        name: String? = null,
+        id: Long? = null,
+        ago: Int = 0,
+        todoId: Long? = null,
+        onStarted: () -> Unit = {},
+    ) = write("无法开始计时") {
+        changeTimer(name, id, ago, todoId)
+        onStarted()
+    }
+
+    private suspend fun changeTimer(name: String? = null, id: Long? = null, ago: Int = 0, todoId: Long? = null) {
+        val change = repo.changeTimer(name, id, ago, todoId) ?: return
+        _undo.value = if (change.before != null) {
+            UndoAction("已切换任务") { repo.undoTimer(change) }
+        } else null
+    }
 
     fun stop(ago: Int = 0, completeTodo: Boolean = false) = write("停止失败") {
         val change = repo.endTimer(ago, completeTodo) ?: return@write
@@ -265,8 +309,8 @@ class AppViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Opens the editor for a task as it appears on the statistics screen's day. */
-    fun openTaskSessions(slice: TaskSlice) {
-        openTaskSessions(slice.taskId, slice.name, slice.colorArgb, currentDate())
+    fun openTaskSessions(slice: TaskSlice, day: LocalDate) {
+        openTaskSessions(slice.taskId, slice.name, slice.colorArgb, day)
     }
 
     private fun openTaskSessions(taskId: Long, name: String, colorArgb: Int, day: LocalDate) {

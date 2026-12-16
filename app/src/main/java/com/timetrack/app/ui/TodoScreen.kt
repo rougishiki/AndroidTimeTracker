@@ -35,11 +35,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberSwipeToDismissBoxState
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -65,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.Todo
 import com.timetrack.app.data.TodoPeriod
 import com.timetrack.app.data.TodoScope
@@ -74,7 +73,7 @@ import java.time.YearMonth
 import kotlin.math.roundToInt
 
 @Composable
-fun TodoScreen(vm: TodoViewModel, timer: AppViewModel) {
+fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?, onBack: () -> Unit) {
     val mode by vm.mode.collectAsStateWithLifecycle()
     val dayKey by vm.dayKey.collectAsStateWithLifecycle()
     val dayTodos by vm.dayTodos.collectAsStateWithLifecycle()
@@ -83,7 +82,6 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel) {
     val openWeeks by vm.openWeeks.collectAsStateWithLifecycle()
     val month by vm.pickerMonth.collectAsStateWithLifecycle()
     val timed by timer.todoTime.collectAsStateWithLifecycle()
-    val active by timer.running.collectAsStateWithLifecycle()
     val yesterday by vm.yesterday.collectAsStateWithLifecycle()
     var picker by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -98,20 +96,16 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel) {
     val pending = items.filter { it.doneAt == null }
     val today = vm.isOnToday()
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("待办", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            if (!today) TextButton(onClick = vm::goToToday) { Text("回到今天") }
+        PageHeader("待办", onBack) {
             TextButton(onClick = { add = true }) { Text("＋ 添加") }
         }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            TodoScope.entries.forEachIndexed { index, scope ->
-                SegmentedButton(selected = mode == scope, onClick = { vm.setMode(scope) },
-                    shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {},
-                    label = { Text(if (scope == TodoScope.DAY) "日" else "周") })
-            }
-        }
+        PeriodSegments(
+            TodoScope.entries, mode,
+            label = { if (it == TodoScope.DAY) "按日" else "按周" },
+            onSelect = vm::setMode,
+        )
         Row(Modifier.fillMaxWidth().pointerInput(mode, dayKey) {
             var distance = 0f
             detectHorizontalDragGestures(
@@ -127,9 +121,20 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel) {
             }
             IconButton(onClick = { vm.shift(1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一期") }
         }
-        Text("已完成 ${done.size} / ${items.size}", style = MaterialTheme.typography.labelMedium)
-        if (pending.isEmpty()) Text(if (done.isEmpty()) "这里还没有待办" else "这一期的待办都完成了",
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DetailCard(tinted = true) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("已完成 ${done.size} / ${items.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (!today) TextButton(onClick = vm::goToToday) { Text("回到今天") }
+            }
+            LinearProgressIndicator(
+                progress = { if (items.isEmpty()) 0f else done.size.toFloat() / items.size },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (pending.isEmpty()) DetailCard {
+            Text(if (done.isEmpty()) "这里还没有待办" else "这一期的待办都完成了",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         pending.forEach { todo ->
             key(todo.id) { ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id], { editing = todo }, { options = todo }) }
         }
@@ -214,11 +219,12 @@ private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, act
         if (swipe.currentValue == SwipeToDismissBoxValue.EndToStart) { tap(); vm.delete(todo); swipe.reset() }
     }
     SwipeToDismissBox(state = swipe, enableDismissFromStartToEnd = false,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)),
         backgroundContent = {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(end = 12.dp),
                 contentAlignment = Alignment.CenterEnd) { Icon(Icons.Filled.Delete, "删除") }
         }) {
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        Surface(color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).toggleable(done, role = Role.Checkbox,
                     onValueChange = { tap(); vm.toggle(todo) }), contentAlignment = Alignment.Center) {

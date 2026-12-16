@@ -1,220 +1,320 @@
 package com.timetrack.app.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.timetrack.app.R
 import com.timetrack.app.data.SessionWithTask
-import com.timetrack.app.data.Task
+import com.timetrack.app.ui.theme.LocalTimerPalette
 import com.timetrack.app.util.Fmt
+import kotlinx.coroutines.flow.first
 
 @Composable
-fun TimerScreen(vm: AppViewModel, openSettings: () -> Unit) {
-    val running by vm.running.collectAsStateWithLifecycle()
-    val tasks by vm.allTasks.collectAsStateWithLifecycle()
+internal fun TimerScreen(
+    vm: AppViewModel,
+    timer: LoadedTimer?,
+    onCapture: () -> Unit,
+    onMore: () -> Unit,
+    onStop: () -> Unit,
+    onAdjust: () -> Unit,
+) {
+    val running = timer?.session
+    val now by vm.now.collectAsStateWithLifecycle()
     val longRunning by vm.longRunning.collectAsStateWithLifecycle()
-    val stat by vm.todayStat.collectAsStateWithLifecycle()
-    var search by rememberSaveable { mutableStateOf("") }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var newTask by rememberSaveable { mutableStateOf(false) }
-    var manual by rememberSaveable { mutableStateOf(false) }
-    var quickTask by remember { mutableStateOf<Task?>(null) }
-    var ending by remember { mutableStateOf(false) }
+    val tap = rememberFirmTap()
 
-    val visible = tasks.filter {
-        !it.archived && listOf(it.name, it.category, it.tags).any { value -> value.contains(search, true) }
-    }
-    val favorites = visible.filter { it.pinnedAt > 0 }.ifEmpty { visible.take(4) }
-    val totals = stat?.slices.orEmpty()
-    val total = totals.sumOf { it.millis }
-    val millisByTask = totals.associate { it.taskId to it.millis }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("今天", style = MaterialTheme.typography.headlineSmall)
-                Text("${Fmt.monthDay(vm.today())} · ${Fmt.weekdayShort(vm.today())}",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(
+        Modifier.fillMaxSize().padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_nav_timer), null, Modifier.size(23.dp),
+                    tint = MaterialTheme.colorScheme.primary)
             }
-            TextButton(onClick = { manual = true }) { Text("补记") }
-            IconButton(onClick = openSettings) { Icon(Icons.Filled.MoreVert, "设置与管理") }
-        }
-        Column {
-            Text("今日已记录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(Fmt.duration(total), style = MaterialTheme.typography.headlineMedium)
-        }
-        if (total > 0) {
-            Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                totals.forEach { Box(Modifier.weight(it.millis.toFloat() / total).height(8.dp).background(Color(it.colorArgb))) }
-            }
-        }
-        if (longRunning != null) {
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("「${longRunning?.taskName}」已计时很久", Modifier.weight(1f))
-                    TextButton(onClick = { ending = true }) { Text("调整结束") }
+            Text("TimeTrack", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold)
+            Surface(onClick = onMore, shape = CircleShape, color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Row(Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.MoreVert, null, Modifier.size(18.dp).rotate(90f), tint = MaterialTheme.colorScheme.primary)
+                    Text("更多", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (searchOpen) "所有任务" else "常用任务", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (tasks.isNotEmpty()) TextButton(onClick = {
-                searchOpen = !searchOpen
-                if (!searchOpen) search = ""
-            }) { Text(if (searchOpen) "收起" else "搜索") }
-            TextButton(onClick = { newTask = true }) { Text("＋ 新任务") }
-        }
-        if (searchOpen) OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
-            singleLine = true, label = { Text("任务名称、分类或标签") })
-        if (visible.isEmpty()) {
-            Text(if (searchOpen) "没有匹配的任务" else "添加第一个任务，点一下即可开始计时。",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (!searchOpen) Button(onClick = { newTask = true }) { Text("开始第一个任务") }
-        } else if (searchOpen) {
-            visible.forEach { task ->
-                key(task.id) { TimerTask(task, running?.taskId == task.id, millisByTask[task.id] ?: 0,
-                    Modifier.fillMaxWidth(), true, { vm.startExisting(task) }, { quickTask = task }) }
-            }
-        } else {
-            favorites.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    pair.forEach { task ->
-                        key(task.id) { TimerTask(task, running?.taskId == task.id, millisByTask[task.id] ?: 0,
-                            Modifier.weight(1f), false, { vm.startExisting(task) }, { quickTask = task }) }
-                    }
-                    if (pair.size == 1) Box(Modifier.weight(1f))
-                }
-            }
-            val other = visible.filter { row -> favorites.none { it.id == row.id } }.take(8)
-            if (other.isNotEmpty()) {
-                Text("最近使用", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
-                other.forEach { task ->
-                    key(task.id) {
-                        TimerTask(task, running?.taskId == task.id, millisByTask[task.id] ?: 0,
-                            Modifier.fillMaxWidth(), true, { vm.startExisting(task) }, { quickTask = task })
-                        HorizontalDivider()
-                    }
-                }
-            }
-        }
-    }
 
-    if (newTask) TextInputDialog("新任务", "要做什么？", "", "开始计时",
-        onConfirm = { vm.startNew(it); newTask = false }, onDismiss = { newTask = false })
-    if (manual) {
-        val end = remember { System.currentTimeMillis() }
-        RecordEditor(vm, end - 1_800_000L, end) { manual = false }
-    }
-    quickTask?.let { task ->
-        var custom by remember { mutableStateOf(false) }
-        if (custom) {
-            TextInputDialog("回溯开始时间", "几分钟前（1–1440）", "", "开始",
-                onConfirm = {
-                    val minutes = it.toIntOrNull()
-                    if (minutes != null && minutes in 1..1440) { vm.startExisting(task, minutes); quickTask = null }
-                }, onDismiss = { quickTask = null })
-        } else {
-            AlertDialog(onDismissRequest = { quickTask = null }, title = { Text(task.name) },
-                text = {
-                    Column {
-                        listOf(0, 5, 15, 30, 60).forEach { minutes ->
-                            TextButton(onClick = { vm.startExisting(task, minutes); quickTask = null }) {
-                                Text(if (minutes == 0) "从现在开始" else "从 ${minutes} 分钟前开始")
-                            }
-                        }
-                        TextButton(onClick = { custom = true }) { Text("自定义开始时间") }
-                        TextButton(onClick = {
-                            vm.updateAppearance(task, task.pinnedAt == 0L, task.category, task.symbol, task.colorArgb, task.dailyGoalMinutes)
-                            quickTask = null
-                        }) { Text(if (task.pinnedAt == 0L) "固定到常用" else "取消固定") }
-                    }
-                }, confirmButton = { TextButton(onClick = { quickTask = null }) { Text("关闭") } })
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val diameter = minOf(maxWidth, maxHeight, 286.dp)
+            if (diameter > 0.dp) ClockFace(
+                modifier = Modifier.size(diameter),
+                clockSize = (diameter.value * .183f / LocalDensity.current.fontScale.coerceAtLeast(1f)).coerceIn(12f, 53f),
+                task = running?.taskName,
+                elapsed = running?.let { (now - it.startTime).coerceAtLeast(0L) } ?: 0L,
+                loaded = timer != null,
+            )
+        }
+
+        if (running != null) {
+            TextButton(onClick = onAdjust) {
+                Text(if (longRunning?.id == running.id) "已计时很久 · 调整结束" else "调整结束时间")
+            }
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (running != null) {
+                CapsuleAction("停止计时", onClick = { tap(); onStop() }) {
+                    Box(Modifier.size(11.dp).clip(RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.onPrimary))
+                }
+            }
+            CapsuleAction(
+                if (running == null) "开始计时" else "新任务",
+                onClick = onCapture,
+                enabled = timer != null,
+                primary = running == null,
+            ) {
+                Icon(if (running == null) Icons.Filled.PlayArrow else Icons.Filled.Add, null, Modifier.size(20.dp))
+            }
         }
     }
-    if (ending && running != null) StopOptions(vm, running!!, onDismiss = { ending = false })
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TimerTask(
-    task: Task, active: Boolean, millis: Long, modifier: Modifier, compact: Boolean,
-    onStart: () -> Unit, onOptions: () -> Unit,
+private fun ClockFace(modifier: Modifier, clockSize: Float, task: String?, elapsed: Long, loaded: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val palette = LocalTimerPalette.current
+    val active = task != null
+    Box(modifier.clip(CircleShape).background(palette.dial), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val inset = 3.dp.toPx()
+            val radius = (size.minDimension / 2 - inset).coerceAtLeast(0f)
+            drawCircle(palette.dialTrack, radius, style = Stroke(1.6.dp.toPx()))
+            if (active) {
+                drawArc(
+                    color = colors.primary,
+                    startAngle = -90f,
+                    sweepAngle = (elapsed % 60_000L) * 360f / 60_000f + 1f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+        }
+        Column(Modifier.fillMaxWidth(.83f), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape)
+                    .background(if (active) colors.primary else colors.outline))
+                Text(when {
+                    !loaded -> "正在读取"
+                    active -> "计时中"
+                    else -> "未在计时"
+                }, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            }
+            val elapsedLabel = Fmt.clock(elapsed)
+            val fittedSize = clockSize * (8f / elapsedLabel.length).coerceAtMost(1f)
+            Text(elapsedLabel, style = MaterialTheme.typography.displayLarge,
+                fontSize = fittedSize.sp, lineHeight = (fittedSize * 1.12f).sp, maxLines = 1)
+            task?.let {
+                Text(it, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimerSheet(
+    title: String,
+    closeLabel: String,
+    onClose: () -> Unit,
+    canDismiss: Boolean = true,
+    content: @Composable ColumnScope.(SheetState) -> Unit,
 ) {
-    val tap = rememberFirmTap()
-    val tint = Color(task.colorArgb)
-    val shape = RoundedCornerShape(if (compact) 12.dp else 18.dp)
-    val color by animateColorAsState(
-        if (active) MaterialTheme.colorScheme.secondaryContainer
-        else if (compact) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
-        label = "Task background",
+    val dismissAllowed by rememberUpdatedState(canDismiss)
+    val sheet = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { dismissAllowed || it != SheetValue.Hidden },
     )
-    val target = task.dailyGoalMinutes * 60_000L
-    val info = if (active) "计时中" else Fmt.duration(millis)
-    Column(modifier.clip(shape).background(color).combinedClickable(
-        onClickLabel = if (active) "当前正在计时" else "开始计时",
-        onLongClickLabel = "开始时间与常用设置",
-        onClick = { if (!active) { tap(); onStart() } }, onLongClick = onOptions,
-    ).heightIn(min = if (compact) 56.dp else 96.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (task.symbol.isNotBlank()) Text(task.symbol)
-            else Box(Modifier.size(10.dp).clip(CircleShape).background(tint))
-            if (compact) Text(task.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            else Box(Modifier.weight(1f))
-            if (active || compact) Text(info, style = MaterialTheme.typography.labelMedium)
-            if (!active) Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    ModalBottomSheet(
+        onDismissRequest = { if (canDismiss) onClose() },
+        sheetState = sheet,
+        sheetMaxWidth = 540.dp,
+        dragHandle = null,
+        containerColor = Color.Transparent,
+        scrimColor = LocalTimerPalette.current.scrim,
+    ) {
+        Surface(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(width = 30.dp, height = 4.dp).align(Alignment.CenterHorizontally)
+                    .clip(CircleShape).background(MaterialTheme.colorScheme.outlineVariant))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    FilledTonalIconButton(onClick = onClose, enabled = canDismiss) {
+                        Icon(Icons.Filled.Close, closeLabel, Modifier.size(19.dp))
+                    }
+                }
+                content(sheet)
+            }
         }
-        if (!compact) {
-            Text(task.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(Fmt.duration(millis), task.category.takeIf { it.isNotBlank() }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CaptureSheet(
+    draft: String,
+    activeTask: String?,
+    status: CaptureStatus,
+    onEdit: (String) -> Unit,
+    onStart: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val saving = status == CaptureStatus.Saving
+    val error = (status as? CaptureStatus.Failed)?.reason
+    val enabled = draft.isNotBlank() && !saving && status != CaptureStatus.Started
+    TimerSheet(if (activeTask == null) "现在做什么？" else "新任务", "关闭任务录入", onClose, !saving) { sheet ->
+        val focus = remember { FocusRequester() }
+        val windowInfo = LocalWindowInfo.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(sheet) {
+            snapshotFlow { sheet.currentValue == SheetValue.Expanded && windowInfo.isWindowFocused }.first { it }
+            focus.requestFocus()
+            keyboard?.show()
         }
-        if (target > 0) {
-            LinearProgressIndicator(progress = { (millis.toFloat() / target).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(), color = tint)
-            Text("目标 ${task.dailyGoalMinutes} 分钟", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = draft,
+            onValueChange = onEdit,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "任务名称" },
+            enabled = !saving,
+            placeholder = { Text("输入任务名称") },
+            shape = RoundedCornerShape(17.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+            isError = error != null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, capitalization = KeyboardCapitalization.Sentences),
+            keyboardActions = KeyboardActions(onGo = { if (enabled) onStart() }),
+        )
+        if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        else if (activeTask != null) Text("开始后将结束「$activeTask」的计时",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        CapsuleAction(if (saving) "正在开始…" else "开始计时", onClick = onStart, enabled = enabled) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MoreSheet(onSelect: (Page) -> Unit, onClose: () -> Unit) {
+    TimerSheet("更多功能", "关闭更多功能", onClose) {
+        listOf(
+            Triple(Page.RECENT, "常用任务与继续计时", R.drawable.ic_nav_timer),
+            Triple(Page.TODO, "今天与本周", R.drawable.ic_nav_todo),
+            Triple(Page.REVIEW, "日、周、月、年统计", R.drawable.ic_nav_stats),
+        ).forEach { (page, hint, iconRes) ->
+            Surface(onClick = { onSelect(page) }, shape = RoundedCornerShape(17.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant) {
+                Row(Modifier.fillMaxWidth().padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+                        contentAlignment = Alignment.Center) {
+                        Icon(painterResource(iconRes), null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(page.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        TextButton(onClick = { onSelect(Page.SETTINGS) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Icon(Icons.Filled.Settings, null, Modifier.size(16.dp).padding(end = 2.dp))
+            Text(Page.SETTINGS.label, modifier = Modifier.padding(start = 4.dp))
         }
     }
 }

@@ -20,10 +20,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.timetrack.app.data.TaskSlice
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
+
+internal data class DonutSlice(val id: String, val name: String, val millis: Long, val color: Color)
 
 /**
  * Donut chart drawn directly on a Canvas.
@@ -44,16 +45,17 @@ import kotlin.math.min
  * the sector under the finger.
  */
 @Composable
-fun DonutChart(
-    slices: List<TaskSlice>,
+internal fun DonutChart(
+    slices: List<DonutSlice>,
     modifier: Modifier = Modifier,
-    strokeWidth: Dp = 30.dp,
-    onSliceClick: ((TaskSlice) -> Unit)? = null,
+    strokeWidth: Dp = 22.dp,
+    selectedId: String? = null,
+    onSliceClick: ((DonutSlice) -> Unit)? = null,
 ) {
     val total = slices.sumOf { it.millis }
     if (total <= 0L) return
 
-    val signature = slices.joinToString(",") { it.taskId.toString() }
+    val signature = slices.map { it.id }.sorted()
     val progress = remember { Animatable(0f) }
     LaunchedEffect(signature) {
         progress.snapTo(0f)
@@ -76,7 +78,7 @@ fun DonutChart(
     val gestureModifier = if (onSliceClick == null) {
         Modifier
     } else {
-        Modifier.pointerInput(Unit) {
+        Modifier.pointerInput(strokePx) {
             detectTapGestures { offset ->
                 val index = sliceIndexAt(
                     pointX = offset.x,
@@ -109,7 +111,7 @@ fun DonutChart(
             val sweep = slice.millis.toFloat() / total.toFloat() * 360f * scale
             if (sweep <= 0f) continue
             drawArc(
-                color = Color(slice.colorArgb),
+                color = if (selectedId == null || selectedId == slice.id) slice.color else slice.color.copy(alpha = .53f),
                 startAngle = startAngle,
                 sweepAngle = sweep,
                 useCenter = false,
