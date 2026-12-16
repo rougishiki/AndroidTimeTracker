@@ -6,11 +6,6 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
-/**
- * Todo reads are always period-scoped: the screen knows which day or week it is
- * showing, so there is deliberately no "give me everything" query for the lists
- * to misuse.
- */
 @Dao
 interface TodoDao {
 
@@ -28,33 +23,13 @@ interface TodoDao {
     )
     fun observePeriod(scope: TodoScope, periodKey: String): Flow<List<Todo>>
 
-    /**
-     * The items of [periodKey] that were still open when [openSince] arrived.
-     *
-     * The daily screen uses this with a week's key to show the weekly list
-     * underneath today's, and the same rule redraws a past day: anything
-     * finished later, or never finished, was plainly still open at the time.
-     * Filtering in SQL rather than in Kotlin keeps that list short.
-     */
-    @Query(
-        """
+    @Query("""
         SELECT * FROM todos
-        WHERE scope = :scope AND periodKey = :periodKey
-          AND (doneAt IS NULL OR doneAt >= :openSince)
-          AND createdAt < :dayEnd
-        ORDER BY (doneAt IS NOT NULL) ASC, id ASC
-        """
-    )
-    fun observeOpenSince(
-        scope: TodoScope,
-        periodKey: String,
-        openSince: Long,
-        dayEnd: Long,
-    ): Flow<List<Todo>>
-
-    /** Periods that still owe something, so the calendar can mark them. */
-    @Query("SELECT DISTINCT periodKey FROM todos WHERE scope = :scope AND doneAt IS NULL")
-    fun observeOpenPeriodKeys(scope: TodoScope): Flow<List<String>>
+        WHERE (scope = 'DAY' AND periodKey >= :dayStart AND periodKey < :dayEnd)
+           OR (scope = 'WEEK' AND periodKey >= :weekStart AND periodKey < :weekEnd)
+        ORDER BY periodKey, CASE WHEN position = 0 THEN id ELSE position END, id
+    """)
+    fun observeReview(dayStart: String, dayEnd: String, weekStart: String, weekEnd: String): Flow<List<Todo>>
 
     @Query("SELECT * FROM todos WHERE id = :id")
     suspend fun get(id: Long): Todo?

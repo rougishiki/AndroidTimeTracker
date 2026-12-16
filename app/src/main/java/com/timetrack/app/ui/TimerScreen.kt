@@ -195,7 +195,7 @@ private fun ClockFace(modifier: Modifier, clockSize: Float, task: String?, elaps
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimerSheet(
+internal fun TimerSheet(
     title: String,
     closeLabel: String,
     onClose: () -> Unit,

@@ -6,9 +6,9 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.timetrack.app.data.DateSpan
-import com.timetrack.app.data.DayStat
 import com.timetrack.app.data.ExportRange
 import com.timetrack.app.data.Preferences
+import com.timetrack.app.data.RecentClear
 import com.timetrack.app.data.RenameOutcome
 import com.timetrack.app.data.ReviewData
 import com.timetrack.app.data.reviewWindow
@@ -21,6 +21,7 @@ import com.timetrack.app.data.Task
 import com.timetrack.app.data.TaskSlice
 import com.timetrack.app.data.TimeTrackRepository
 import com.timetrack.app.data.Todo
+import com.timetrack.app.data.TodoPeriod
 import com.timetrack.app.data.TodoRepository
 import com.timetrack.app.util.Exporter
 import java.time.LocalDate
@@ -63,6 +64,7 @@ data class TaskSessionsState(
 )
 
 data class LoadedTimer(val session: SessionWithTask?)
+data class TodayRecents(val day: LocalDate, val times: Map<Long, Long>, val lastSessionId: Long?)
 
 sealed interface CaptureStatus {
     data object Editing : CaptureStatus
@@ -141,13 +143,67 @@ class AppViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val todayStat: StateFlow<DayStat?> = calendarDay.flatMapLatest { day ->
-        combine(repo.observeRecords(day, day.plusDays(1)), now) { rows, stamp ->
-            rows to if (rows.any { it.endTime == null }) stamp else null
-        }.distinctUntilChanged().map { (rows, stamp) ->
-            repo.dayFrom(rows, day, stamp ?: System.currentTimeMillis())
-        }
+    val todayRecents: StateFlow<TodayRecents?> = calendarDay.flatMapLatest { day ->
+        combine(repo.observeRecords(day, day.plusDays(1)), now, preferences.recentClear) { rows, stamp, clear ->
+            val cutoff = clear?.takeIf { it.day == day }?.lastSessionId ?: 0L
+            val shown = rows.filter { it.id > cutoff }.sortedWith(compareByDescending<SessionWithTask> { it.startTime }.thenByDescending { it.id })
+            val totals = repo.dayFrom(shown, day, stamp).slices.associate { it.taskId to it.millis }
+            TodayRecents(day, shown.map { it.taskId }.distinct().associateWith { totals[it] ?: 0L }, shown.maxOfOrNull { it.id })
+        }.distinctUntilChanged()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val frequentDays = calendarDay.flatMapLatest { day ->
+        val first = repo.startOfDay(day.minusDays(14))
+        val end = repo.startOfDay(day)
+        repo.observeRecords(day.minusDays(14), day).map { rows ->
+            rows.filter { it.startTime in first until end && (it.endTime == null || it.endTime > it.startTime) }
+                .groupBy { it.taskId }
+                .mapValues { (_, sessions) -> sessions.map { repo.localDayOf(it.startTime) }.distinct().size }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    fun clearTodayRecents(snapshot: TodayRecents) {
+        val through = snapshot.lastSessionId ?: return
+        if (snapshot.day != repo.today()) return
+        val before = preferences.recentClear.value
+        if (before?.day == snapshot.day && before.lastSessionId >= through) return
+        val cleared = RecentClear(snapshot.day, through)
+        preferences.setRecentClear(cleared)
+        _undo.value = UndoAction("已清理今日列表") {
+            if (preferences.recentClear.value != cleared) false
+            else {
+                preferences.setRecentClear(before)
+                true
+            }
+        }
+    }
+
+    fun todoHistory(span: DateSpan, includeWeeks: Boolean) = todoRepo.observeReview(span, includeWeeks)
+
+    fun reviewMarks(span: DateSpan, todos: Boolean, includeWeeks: Boolean) = if (todos) {
+        todoRepo.observeReview(span, includeWeeks).map { rows ->
+            rows.map { TodoPeriod.parse(it.scope, it.periodKey) }.toSet()
+        }
+    } else {
+        repo.observeRecords(span.start, span.until).map { rows ->
+            val now = System.currentTimeMillis()
+            buildSet {
+                rows.forEach { row ->
+                    val end = minOf(row.endTime ?: now, repo.startOfDay(span.until))
+                    val first = maxOf(row.startTime, repo.startOfDay(span.start))
+                    if (end > first) {
+                        var day = repo.localDayOf(first)
+                        val last = repo.localDayOf(end - 1)
+                        while (day <= last) {
+                            add(day)
+                            day = day.plusDays(1)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val todoTime = repo.observeTodoTime().stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyMap())
 

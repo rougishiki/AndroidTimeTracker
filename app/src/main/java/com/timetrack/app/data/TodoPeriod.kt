@@ -80,6 +80,16 @@ object TodoPeriod {
         return (0L until DAYS_IN_WEEK.toLong()).map { monday.plusDays(it) }
     }
 
+    /** Weekly rows are attributed to their Monday, including across ISO years. */
+    internal fun reviewWeekKeys(span: DateSpan, includeWeeks: Boolean): Pair<String, String> {
+        fun keyOnOrAfter(day: LocalDate): String {
+            val monday = weekStart(day)
+            return weekKey(if (monday == day) monday else monday.plusWeeks(1))
+        }
+        val first = keyOnOrAfter(span.start)
+        return first to if (includeWeeks) keyOnOrAfter(span.until) else first
+    }
+
     /** ISO week number, for display as `第41周`. */
     fun weekNumber(date: LocalDate): Int = date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
 

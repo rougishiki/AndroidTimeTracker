@@ -1,8 +1,11 @@
 package com.timetrack.app.data
 
 import android.content.Context
+import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+data class RecentClear(val day: LocalDate, val lastSessionId: Long)
 
 class Preferences(context: Context) {
     private val store = context.getSharedPreferences("timetrack_settings", Context.MODE_PRIVATE)
@@ -13,6 +16,16 @@ class Preferences(context: Context) {
     private val _lastBackup = MutableStateFlow(store.getLong("lastBackup", 0))
     val lastBackup = _lastBackup.asStateFlow()
     val backupFolder get() = store.getString("backupFolder", null)
+    private val _recentClear = MutableStateFlow(store.getString("recentClearDay", null)?.let { saved ->
+        runCatching { RecentClear(LocalDate.parse(saved), store.getLong("recentClearId", 0L)) }.getOrNull()
+    })
+    val recentClear = _recentClear.asStateFlow()
+
+    fun setRecentClear(value: RecentClear?) {
+        store.edit().putString("recentClearDay", value?.day?.toString())
+            .putLong("recentClearId", value?.lastSessionId ?: 0L).apply()
+        _recentClear.value = value
+    }
 
     fun setTheme(value: String) {
         store.edit().putString("theme", value).apply()

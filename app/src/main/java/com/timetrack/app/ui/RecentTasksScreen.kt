@@ -3,10 +3,12 @@ package com.timetrack.app.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -50,17 +53,25 @@ import com.timetrack.app.util.Fmt
 @Composable
 internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBack: () -> Unit, onStarted: () -> Unit) {
     val tasks by vm.allTasks.collectAsStateWithLifecycle()
-    val today by vm.todayStat.collectAsStateWithLifecycle()
+    val snapshot by vm.todayRecents.collectAsStateWithLifecycle()
+    val today by vm.calendarDay.collectAsStateWithLifecycle(initialValue = vm.today())
+    val counts by vm.frequentDays.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var optionsId by rememberSaveable { mutableStateOf<Long?>(null) }
     val tap = rememberFirmTap()
     val query = search.trim()
-    val (pinned, recent) = remember(tasks, query) {
-        tasks.filter {
-            !it.archived && (it.name.contains(query, true) || it.category.contains(query, true) || it.tags.contains(query, true))
-        }.partition { it.pinnedAt > 0L }
+    val visible = remember(tasks) { tasks.filterNot(Task::archived) }
+    val frequent = remember(visible, counts) {
+        val pinned = visible.filter { it.pinnedAt > 0L }
+        val automatic = visible.filter { it.pinnedAt == 0L && (counts[it.id] ?: 0) >= 3 }
+            .sortedWith(compareByDescending<Task> { counts[it.id] }.thenByDescending { it.lastUsedAt })
+        (pinned + automatic).take(3)
     }
-    val millis = remember(today) { today?.slices.orEmpty().associate { it.taskId to it.millis } }
+    fun Task.matches() = name.contains(query, true) || category.contains(query, true) || tags.contains(query, true)
+    val current = snapshot?.takeIf { it.day == today }
+    val millis = current?.times.orEmpty()
+    val recent = millis.keys.mapNotNull { id -> visible.firstOrNull { it.id == id } }.filter { it.matches() }
+    val suggestions = frequent.filter { it.matches() }
 
     fun start(task: Task, ago: Int = 0) {
         tap()
@@ -86,24 +97,51 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
             ),
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (pinned.isEmpty() && recent.isEmpty()) item {
-                DetailCard {
-                    Text(
-                        if (query.isNotEmpty()) "没有找到匹配的任务" else "计时过的任务会显示在这里",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            listOf("常用任务" to pinned, "最近使用" to recent).forEach { (label, rows) ->
-                if (rows.isNotEmpty()) {
-                    item(label) { Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 9.dp, bottom = 3.dp)) }
-                    items(rows, key = Task::id) { task ->
-                        val active = running?.taskId == task.id
-                        RecentTaskRow(task, active, millis[task.id] ?: 0L, onStart = {
-                            if (active) onStarted() else start(task)
-                        }, onOptions = { optionsId = task.id })
+            if (suggestions.isNotEmpty()) {
+                item("frequent") {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("常用任务", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text("近 14 天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                item("suggestions") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        suggestions.forEach { task ->
+                            val active = running?.taskId == task.id
+                            val detail = when {
+                                active -> "计时中"
+                                task.pinnedAt > 0L -> "已固定"
+                                else -> "${counts[task.id]} 天有记录"
+                            }
+                            FrequentTile(task, detail, Modifier.weight(1f),
+                                onStart = { if (active) onStarted() else start(task) },
+                                onOptions = { optionsId = task.id },
+                            )
+                        }
+                        repeat(3 - suggestions.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                item("separator") { HorizontalDivider(Modifier.padding(top = 5.dp)) }
+            }
+            item("today") {
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("今天用过", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (current?.lastSessionId != null && query.isEmpty()) {
+                        TextButton(onClick = { vm.clearTodayRecents(current) }) { Text("清理列表") }
+                    }
+                }
+            }
+            if (recent.isEmpty()) item {
+                Text(
+                    if (current == null) "正在读取…" else if (query.isNotEmpty()) "今天没有匹配的任务" else "今日列表为空",
+                    Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(recent, key = { "today-${it.id}" }) { task ->
+                val active = running?.taskId == task.id
+                RecentTaskRow(task, active, millis[task.id] ?: 0L, onStart = {
+                    if (active) onStarted() else start(task)
+                }, onOptions = { optionsId = task.id })
             }
         }
     }
@@ -118,6 +156,22 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
             },
             onDismiss = { optionsId = null },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FrequentTile(task: Task, detail: String, modifier: Modifier, onStart: () -> Unit, onOptions: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier, shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant) {
+        Column(Modifier.combinedClickable(
+            onClickLabel = "开始或查看计时", onLongClickLabel = "任务选项", role = Role.Button,
+            onClick = onStart, onLongClick = onOptions,
+        ).heightIn(min = 86.dp).padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp), tint = colors.primary)
+            Text(task.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
     }
 }
 

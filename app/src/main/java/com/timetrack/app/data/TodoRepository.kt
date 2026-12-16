@@ -31,37 +31,17 @@ class TodoRepository(
 
     fun todayKey(): String = TodoPeriod.dayKey(today())
 
-    fun startOfDay(date: LocalDate): Long = date.atStartOfDay(zone).toInstant().toEpochMilli()
-
-    fun startOfDay(dayKey: String): Long = startOfDay(TodoPeriod.parseDayKey(dayKey))
-
-    /** The exclusive end of the day named by [dayKey], i.e. the next midnight. */
-    fun endOfDay(dayKey: String): Long = startOfDay(TodoPeriod.parseDayKey(dayKey).plusDays(1))
-
-    fun weekKeyOf(dayKey: String): String = TodoPeriod.weekKey(TodoPeriod.parseDayKey(dayKey))
-
-    fun isToday(dayKey: String): Boolean = dayKey == todayKey()
-
     // --- reads ---------------------------------------------------------------
 
     /** Every item of one period, unfinished first and then in creation order. */
     fun observePeriod(scope: TodoScope, periodKey: String): Flow<List<Todo>> =
         dao.observePeriod(scope, periodKey)
 
-    /**
-     * The weekly items that were still open when the day named by [dayKey]
-     * began, so the daily screen can list them beside that day's own items.
-     */
-    fun observeWeekOpenOn(dayKey: String): Flow<List<Todo>> = dao.observeOpenSince(
-        scope = TodoScope.WEEK,
-        periodKey = weekKeyOf(dayKey),
-        openSince = startOfDay(dayKey),
-        dayEnd = endOfDay(dayKey),
-    )
-
-    /** Periods that still owe something, so the calendar can mark them. */
-    fun observeOpenPeriodKeys(scope: TodoScope): Flow<List<String>> =
-        dao.observeOpenPeriodKeys(scope)
+    /** A weekly item belongs to its Monday for period summaries. */
+    fun observeReview(span: DateSpan, includeWeeks: Boolean): Flow<List<Todo>> {
+        val (firstWeek, afterWeek) = TodoPeriod.reviewWeekKeys(span, includeWeeks)
+        return dao.observeReview(TodoPeriod.dayKey(span.start), TodoPeriod.dayKey(span.until), firstWeek, afterWeek)
+    }
 
     // --- writes --------------------------------------------------------------
 
