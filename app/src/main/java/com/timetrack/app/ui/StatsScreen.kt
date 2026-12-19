@@ -60,8 +60,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.data.ReviewData
 import com.timetrack.app.data.StatsCalculator
 import com.timetrack.app.data.StatsMode
-import com.timetrack.app.data.TimelineEntry
-import com.timetrack.app.data.timeline
 import com.timetrack.app.util.Fmt
 import java.time.LocalDate
 import java.time.YearMonth
@@ -277,63 +275,6 @@ private fun LegendRow(slice: DonutSlice, total: Long, selected: Boolean, previou
 
 private fun percentage(value: Long, total: Long): String =
     if (total <= 0L) "0%" else "${(value * 100.0 / total).roundToInt()}%"
-
-@Composable
-private fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate) {
-    val now by vm.now.collectAsStateWithLifecycle()
-    val start = vm.dayStart(day)
-    val until = vm.dayStart(day.plusDays(1))
-    val end = minOf(until, now)
-    val entries = remember(review.records, start, end / 60_000L) { timeline(review.records, start, end) }
-    var editing by remember { mutableStateOf<TimelineEntry?>(null) }
-    var manualStart by remember { mutableStateOf<Long?>(null) }
-    var manualEnd by remember { mutableStateOf(0L) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("时间轴", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(enabled = end - start >= 60_000L, onClick = {
-            manualEnd = minOf(System.currentTimeMillis(), until - 60_000L)
-            manualStart = maxOf(start, manualEnd - 30 * 60_000L)
-        }) { Text("＋ 补记") }
-    }
-    if (review.records.isEmpty()) {
-        DetailCard { Text("当天还没有计时记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    } else {
-        entries.forEach { entry ->
-            val record = entry.record
-            val canFill = record != null || entry.end - entry.start >= 120_000L
-            Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                .clickable(enabled = canFill, onClick = { editing = entry }),
-                color = MaterialTheme.colorScheme.surface) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text(Fmt.timeOfDay(entry.start), style = MaterialTheme.typography.labelMedium)
-                    Box(Modifier.size(7.dp).background(
-                        record?.let { Color(it.taskColorArgb) } ?: MaterialTheme.colorScheme.outline, CircleShape))
-                    Column(Modifier.weight(1f)) {
-                        Text(record?.taskName ?: "未记录", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (record != null && record.endTime == null) "进行中"
-                            else "至 ${Fmt.timeOfDay(entry.end)} · ${Fmt.duration(entry.end - entry.start)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (canFill) Text(if (record != null) "编辑" else "补记", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
-    manualStart?.let { from -> RecordEditor(vm, from, manualEnd) { manualStart = null } }
-    editing?.let { entry ->
-        val record = entry.record
-        val first = record?.startTime ?: ((entry.start + 59_999L) / 60_000L) * 60_000L
-        val last = remember(entry) {
-            record?.endTime ?: if (record != null) System.currentTimeMillis() else (entry.end / 60_000L) * 60_000L
-        }
-        RecordEditor(vm, first, last, record = record) { editing = null }
-    }
-}
 
 @Composable
 private fun ReviewRangeDialog(

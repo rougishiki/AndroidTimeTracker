@@ -3,7 +3,7 @@ package com.timetrack.app.data
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReviewTest {
@@ -29,14 +29,21 @@ class ReviewTest {
     }
 
     @Test
-    fun timelineKeepsOnlyActualGapsWhenRecordsOverlapAndCrossMidnight() {
+    fun timelineClipsActualRecordsAndLeavesGapsEmpty() {
         val rows = listOf(
             SessionWithTask(1, 1, -300, 300, "A", 0),
             SessionWithTask(2, 2, 200, 480, "B", 0),
             SessionWithTask(3, 3, 600, null, "C", 0),
         )
         val entries = timeline(rows, 0, 720)
-        assertEquals(listOf(0L to 300L, 200L to 480L, 480L to 600L, 600L to 720L), entries.map { it.start to it.end })
-        assertNull(entries[2].record)
+        assertEquals(listOf(0L to 300L, 200L to 480L, 600L to 720L), entries.map { it.start to it.end })
+        assertEquals(rows, entries.map { it.record })
+    }
+
+    @Test
+    fun timelineWithOneManualRecordLeavesTheRestOfTheDayEmpty() {
+        val record = SessionWithTask(1, 1, 300, 480, "笔试", 0)
+        assertEquals(listOf(TimelineEntry(300, 480, record)), timeline(listOf(record), 0, 720))
+        assertTrue(timeline(emptyList(), 0, 720).isEmpty())
     }
 }

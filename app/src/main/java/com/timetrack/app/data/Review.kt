@@ -29,17 +29,11 @@ fun reviewWindow(mode: StatsMode, date: LocalDate, today: LocalDate, custom: Dat
         compareThroughCurrentTime = before.plusDays(elapsedDays) <= beforeUntil)
 }
 
-data class TimelineEntry(val start: Long, val end: Long, val record: SessionWithTask?)
+data class TimelineEntry(val start: Long, val end: Long, val record: SessionWithTask)
 
-fun timeline(records: List<SessionWithTask>, start: Long, end: Long): List<TimelineEntry> = buildList {
-    var coveredUntil = start
-    records.sortedBy { it.startTime }.forEach { row ->
+fun timeline(records: List<SessionWithTask>, start: Long, end: Long): List<TimelineEntry> =
+    records.sortedBy { it.startTime }.mapNotNull { row ->
         val from = maxOf(start, row.startTime)
         val to = minOf(end, row.endTime ?: end)
-        if (to <= from) return@forEach
-        if (from > coveredUntil) add(TimelineEntry(coveredUntil, from, null))
-        add(TimelineEntry(from, to, row))
-        coveredUntil = maxOf(coveredUntil, to)
+        if (to > from) TimelineEntry(from, to, row) else null
     }
-    if (end > coveredUntil) add(TimelineEntry(coveredUntil, end, null))
-}

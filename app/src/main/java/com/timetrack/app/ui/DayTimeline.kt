@@ -1,0 +1,171 @@
+package com.timetrack.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.timetrack.app.data.ReviewData
+import com.timetrack.app.data.SessionWithTask
+import com.timetrack.app.data.timeline
+import com.timetrack.app.util.Fmt
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@Composable
+internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate) {
+    val now by vm.now.collectAsStateWithLifecycle()
+    val start = vm.dayStart(day)
+    val until = vm.dayStart(day.plusDays(1))
+    val end = minOf(until, now)
+    val axisEnd = if (review.records.any { (it.endTime ?: Long.MAX_VALUE) > end }) end else until
+    val axis = remember(review.records, start, axisEnd, until) {
+        timelineAxis(timeline(review.records, start, axisEnd), until)
+    }
+    var editing by remember { mutableStateOf<SessionWithTask?>(null) }
+    var manual by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("时间轴", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        TextButton(enabled = end - start >= 60_000L, onClick = {
+            val last = minOf(System.currentTimeMillis(), until - 60_000L)
+            manual = maxOf(start, last - 30 * 60_000L) to last
+        }) { Text("＋ 补记") }
+    }
+    if (axis.activities.isEmpty()) {
+        DetailCard { Text("当天还没有计时记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    } else {
+        CompactTimeline(axis, until) { editing = it }
+    }
+    manual?.let { (from, through) -> RecordEditor(vm, from, through) { manual = null } }
+    editing?.let { record ->
+        val last = remember(record) { record.endTime ?: System.currentTimeMillis() }
+        RecordEditor(vm, record.startTime, last, record = record) { editing = null }
+    }
+}
+
+private val timeWithSeconds = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+@Composable
+private fun CompactTimeline(axis: TimelineAxis, dayEnd: Long, onEdit: (SessionWithTask) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val railColor = colors.outlineVariant
+    val eventStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp)
+    val labels = axis.ticks.map { tick ->
+        when {
+            tick.running -> "计时中"
+            tick.time == dayEnd -> "24:00"
+            tick.showSeconds -> timeWithSeconds.format(Instant.ofEpochMilli(tick.time).atZone(ZoneId.systemDefault()))
+            else -> Fmt.timeOfDay(tick.time)
+        }
+    }
+    val lanes = axis.activities.maxOf { it.laneCount }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minimumWidth = (96.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)) + 88.dp * lanes
+        val width = maxOf(maxWidth, minimumWidth)
+        val scroll = if (width > maxWidth) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+        Layout(
+            modifier = scroll.width(width),
+            content = {
+                Box(Modifier.background(railColor))
+                axis.ticks.forEachIndexed { index, tick ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(labels[index], color = if (tick.running) colors.primary else colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        val marker = if (tick.running) colors.primary else colors.outline
+                        Box(Modifier.size(8.dp).background(colors.background, CircleShape).border(1.5.dp, marker, CircleShape))
+                    }
+                }
+                axis.activities.forEach { activity ->
+                    val record = activity.entry.record
+                    val tint = Color(record.taskColorArgb)
+                    val description = "${labels[activity.firstTick]} 至 ${labels[activity.lastTick]}"
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(lerp(colors.surface, tint, .12f))
+                            .clickable(role = Role.Button, onClickLabel = "$description，编辑记录") { onEdit(record) }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(width = 3.dp, height = 18.dp).background(tint, CircleShape))
+                        Text(record.taskName, style = eventStyle, fontWeight = FontWeight.Medium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val contentWidth = constraints.maxWidth
+            val tickCount = axis.ticks.size
+            val tickLabels = measurables.subList(1, 1 + tickCount)
+                .map { it.measure(Constraints(maxWidth = contentWidth / 2)) }
+            val labelWidth = tickLabels.maxOf { it.width }
+            val labelHeight = tickLabels.maxOf { it.height }
+            val activityLeft = labelWidth + 9.dp.roundToPx()
+            val activityWidth = contentWidth - activityLeft
+            val inset = 5.dp.roundToPx()
+            val laneGap = 5.dp.roundToPx()
+            val minCardHeight = maxOf(48.dp.roundToPx(), 2 * 20.sp.roundToPx() + 10.dp.roundToPx())
+            val slots = IntArray(tickCount - 1) { maxOf(24.dp.roundToPx(), labelHeight + 4.dp.roundToPx()) }
+
+            for (activity in axis.activities) {
+                var span = 0
+                for (i in activity.firstTick until activity.lastTick) span += slots[i]
+                slots[activity.lastTick - 1] += (minCardHeight + 2 * inset - span).coerceAtLeast(0)
+            }
+            val tickY = IntArray(tickCount)
+            tickY[0] = (labelHeight + 1) / 2
+            slots.forEachIndexed { index, height -> tickY[index + 1] = tickY[index] + height }
+
+            val spine = measurables.first().measure(Constraints.fixed(2.dp.roundToPx(), tickY.last() - tickY.first()))
+            val cards = axis.activities.mapIndexed { index, card ->
+                val laneWidth = (activityWidth - laneGap * (card.laneCount - 1)) / card.laneCount
+                val cardHeight = tickY[card.lastTick] - tickY[card.firstTick] - 2 * inset
+                measurables[tickCount + 1 + index].measure(Constraints.fixed(laneWidth, cardHeight))
+            }
+            layout(contentWidth, tickY.last() + (labelHeight + 1) / 2) {
+                spine.placeRelative(labelWidth - 4.dp.roundToPx() - spine.width / 2, tickY.first())
+                tickLabels.forEachIndexed { index, label ->
+                    label.placeRelative(labelWidth - label.width, tickY[index] - label.height / 2)
+                }
+                cards.forEachIndexed { index, card ->
+                    val activity = axis.activities[index]
+                    card.placeRelative(activityLeft + activity.lane * (card.width + laneGap), tickY[activity.firstTick] + inset)
+                }
+            }
+        }
+    }
+}
