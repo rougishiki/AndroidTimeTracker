@@ -112,6 +112,7 @@ fun RecordEditor(
     initialEnd: Long,
     record: SessionWithTask? = null,
     taskId: Long? = null,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val originalStart = record?.startTime
@@ -124,6 +125,7 @@ fun RecordEditor(
     var end by rememberSaveable { mutableStateOf(SessionTimes.label(last.minutes)) }
     var name by rememberSaveable { mutableStateOf(record?.taskName.orEmpty()) }
     var submitted by remember { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val error by vm.editError.collectAsStateWithLifecycle()
     val sm = parseTime(start)
     val em = parseTime(end)
@@ -147,6 +149,11 @@ fun RecordEditor(
                 Text(error ?: span?.let { "共 ${Fmt.duration(it.endTime - it.startTime)}" } ?: "请输入有效的起止时间",
                     color = if (error != null || span == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (record != null && record.endTime == null) Text("保存后结束这段计时")
+                if (record != null && onDelete != null) {
+                    TextButton(enabled = !submitted, onClick = { confirmDelete = true }) {
+                        Text("删除记录", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -159,6 +166,23 @@ fun RecordEditor(
         },
         dismissButton = { TextButton(enabled = !submitted, onClick = onDismiss) { Text("取消") } },
     )
+    if (confirmDelete && record != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这段计时？") },
+            text = {
+                Text(if (record.endTime == null) "删除「${record.taskName}」的整段记录会停止正在进行的计时。"
+                    else "将删除「${record.taskName}」的整段计时记录。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable

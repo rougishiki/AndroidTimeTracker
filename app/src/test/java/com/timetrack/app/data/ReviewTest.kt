@@ -3,10 +3,27 @@ package com.timetrack.app.data
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReviewTest {
+    @Test
+    fun reviewEditingIsLimitedToAnExplicitDayRegardlessOfItsAge() {
+        val today = LocalDate.of(2026, 12, 14)
+        val past = today.minusDays(30)
+        val todaySpan = DateSpan(today, today.plusDays(1))
+        val pastSpan = DateSpan(past, past.plusDays(1))
+
+        assertEquals(today, editableReviewDay(StatsMode.DAY, null, todaySpan))
+        assertEquals(past, editableReviewDay(StatsMode.DAY, null, pastSpan))
+        assertNull(editableReviewDay(StatsMode.DAY, pastSpan, pastSpan))
+        for (mode in listOf(StatsMode.WEEK, StatsMode.MONTH, StatsMode.YEAR)) {
+            assertNull(editableReviewDay(mode, null, todaySpan))
+            assertNull(editableReviewDay(mode, pastSpan, pastSpan))
+        }
+    }
+
     @Test
     fun savedEndpointsKeepSecondsAndTheNextDay() {
         val zone = ZoneId.of("Asia/Shanghai")
@@ -37,6 +54,7 @@ class ReviewTest {
         )
         val entries = timeline(rows, 0, 720)
         assertEquals(listOf(0L to 300L, 200L to 480L, 600L to 720L), entries.map { it.start to it.end })
+        assertEquals(listOf(300L, 280L, 120L), entries.map { it.durationMillis })
         assertEquals(rows, entries.map { it.record })
     }
 

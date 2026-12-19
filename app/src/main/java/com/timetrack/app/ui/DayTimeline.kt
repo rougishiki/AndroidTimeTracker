@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -47,7 +48,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate) {
+internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate, editable: Boolean) {
     val now by vm.now.collectAsStateWithLifecycle()
     val start = vm.dayStart(day)
     val until = vm.dayStart(day.plusDays(1))
@@ -56,32 +57,37 @@ internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate) {
     val axis = remember(review.records, start, axisEnd, until) {
         timelineAxis(timeline(review.records, start, axisEnd), until)
     }
-    var editing by remember { mutableStateOf<SessionWithTask?>(null) }
-    var manual by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var editing by remember(day, editable) { mutableStateOf<SessionWithTask?>(null) }
+    var manual by remember(day, editable) { mutableStateOf<Pair<Long, Long>?>(null) }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("时间轴", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(enabled = end - start >= 60_000L, onClick = {
-            val last = minOf(System.currentTimeMillis(), until - 60_000L)
-            manual = maxOf(start, last - 30 * 60_000L) to last
-        }) { Text("＋ 补记") }
+        if (editable) {
+            TextButton(enabled = end - start >= 60_000L, onClick = {
+                val last = minOf(System.currentTimeMillis(), until - 60_000L)
+                manual = maxOf(start, last - 30 * 60_000L) to last
+            }) { Text("＋ 补记") }
+        }
     }
     if (axis.activities.isEmpty()) {
         DetailCard { Text("当天还没有计时记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     } else {
-        CompactTimeline(axis, until) { editing = it }
+        CompactTimeline(axis, until, onEdit = if (editable) { record -> editing = record } else null)
     }
     manual?.let { (from, through) -> RecordEditor(vm, from, through) { manual = null } }
     editing?.let { record ->
         val last = remember(record) { record.endTime ?: System.currentTimeMillis() }
-        RecordEditor(vm, record.startTime, last, record = record) { editing = null }
+        RecordEditor(
+            vm, record.startTime, last, record = record,
+            onDelete = { vm.deleteSession(record.id); editing = null },
+        ) { editing = null }
     }
 }
 
 private val timeWithSeconds = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
-private fun CompactTimeline(axis: TimelineAxis, dayEnd: Long, onEdit: (SessionWithTask) -> Unit) {
+private fun CompactTimeline(axis: TimelineAxis, dayEnd: Long, onEdit: ((SessionWithTask) -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     val railColor = colors.outlineVariant
     val eventStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp)
@@ -113,17 +119,35 @@ private fun CompactTimeline(axis: TimelineAxis, dayEnd: Long, onEdit: (SessionWi
                 axis.activities.forEach { activity ->
                     val record = activity.entry.record
                     val tint = Color(record.taskColorArgb)
-                    val description = "${labels[activity.firstTick]} 至 ${labels[activity.lastTick]}"
+                    val duration = Fmt.duration(activity.entry.durationMillis)
+                    val editAction = if (onEdit == null) Modifier else {
+                        val description = "${labels[activity.firstTick]} 至 ${labels[activity.lastTick]}"
+                        Modifier.clickable(role = Role.Button, onClickLabel = "$description，编辑记录") { onEdit(record) }
+                    }
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp))
                             .background(lerp(colors.surface, tint, .12f))
-                            .clickable(role = Role.Button, onClickLabel = "$description，编辑记录") { onEdit(record) }
+                            .then(editAction)
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(Modifier.size(width = 3.dp, height = 18.dp).background(tint, CircleShape))
-                        Text(record.taskName, style = eventStyle, fontWeight = FontWeight.Medium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val durationStyle = MaterialTheme.typography.labelMedium.copy(lineHeight = 16.sp)
+                        BoxWithConstraints(Modifier.weight(1f)) {
+                            if (maxWidth < 132.dp * LocalDensity.current.fontScale) {
+                                Column {
+                                    Text(record.taskName, style = eventStyle, fontWeight = FontWeight.Medium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(duration, color = colors.onSurfaceVariant, style = durationStyle, maxLines = 1)
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(record.taskName, Modifier.weight(1f), style = eventStyle, fontWeight = FontWeight.Medium,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(duration, color = colors.onSurfaceVariant, style = durationStyle, maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             },

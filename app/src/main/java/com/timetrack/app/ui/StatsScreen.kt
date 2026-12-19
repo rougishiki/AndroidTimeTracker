@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.data.ReviewData
 import com.timetrack.app.data.StatsCalculator
 import com.timetrack.app.data.StatsMode
+import com.timetrack.app.data.editableReviewDay
 import com.timetrack.app.util.Fmt
 import java.time.LocalDate
 import java.time.YearMonth
@@ -82,6 +83,7 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
     var history by rememberSaveable { mutableStateOf(false) }
     var distribution by rememberSaveable { mutableStateOf(false) }
     val showTimeline = window.current.days == 1L && (mode == StatsMode.DAY || custom)
+    val editDay = editableReviewDay(mode, selection, window.current)
 
     fun drill(to: StatsMode, date: LocalDate) {
         vm.setStatsMode(to)
@@ -135,7 +137,7 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 Text("上期 ${Fmt.duration(previous)} · ${if (delta >= 0L) "+" else "−"}${Fmt.duration(abs(delta))}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (showTimeline) DayTimeline(vm, review, day)
+            if (showTimeline) DayTimeline(vm, review, day, editable = editDay != null)
             else ActivityTrend(review, mode.takeUnless { custom }, today, onDrill = ::drill)
             Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (distribution) "收起时间分布" else "展开时间分布") {
                 distribution = !distribution
@@ -145,8 +147,8 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 Text(if (distribution) "▴" else "▾", Modifier.padding(start = 9.dp))
             }
             if (distribution) DistributionCard(review, total, grouping, onToggleGrouping = { grouping = !grouping },
-                onViewTask = if (showTimeline && !grouping) { id ->
-                    review.current.firstOrNull { it.taskId.toString() == id }?.let { vm.openTaskSessions(it, day) }
+                onViewTask = if (editDay != null && !grouping) { id ->
+                    review.current.firstOrNull { it.taskId.toString() == id }?.let { vm.openTaskSessions(it, editDay) }
                 } else null)
         }
     }

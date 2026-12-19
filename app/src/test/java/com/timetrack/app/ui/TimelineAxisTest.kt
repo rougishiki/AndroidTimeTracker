@@ -38,6 +38,14 @@ class TimelineAxisTest {
     }
 
     @Test
+    fun repeatedActivityCardsShowTheirOwnDurationRatherThanTheTaskTotal() {
+        val first = SessionWithTask(1, 1, time(16, 8), time(18, 10), "时间管理app开发", 0)
+        val second = SessionWithTask(2, 1, time(18, 53), time(19, 22), first.taskName, 0)
+        val axis = timelineAxis(timeline(listOf(first, second), 0, dayEnd), dayEnd)
+        assertEquals(listOf(122 * 60_000L, 29 * 60_000L), axis.activities.map { it.entry.durationMillis })
+    }
+
+    @Test
     fun runningAndShortRecordsKeepTwoEndpoints() {
         val start = time(9, 0)
         val row = SessionWithTask(1, 1, start, null, "A", 0)

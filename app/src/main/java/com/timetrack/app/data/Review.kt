@@ -9,6 +9,9 @@ data class DateSpan(val start: LocalDate, val until: LocalDate) {
 
 data class ReviewWindow(val current: DateSpan, val previous: DateSpan, val compareThroughCurrentTime: Boolean = false)
 
+internal fun editableReviewDay(mode: StatsMode, custom: DateSpan?, current: DateSpan): LocalDate? =
+    current.start.takeIf { mode == StatsMode.DAY && custom == null && current.days == 1L }
+
 data class ReviewData(
     val window: ReviewWindow,
     val current: List<TaskSlice>,
@@ -29,7 +32,9 @@ fun reviewWindow(mode: StatsMode, date: LocalDate, today: LocalDate, custom: Dat
         compareThroughCurrentTime = before.plusDays(elapsedDays) <= beforeUntil)
 }
 
-data class TimelineEntry(val start: Long, val end: Long, val record: SessionWithTask)
+data class TimelineEntry(val start: Long, val end: Long, val record: SessionWithTask) {
+    val durationMillis: Long get() = end - start
+}
 
 fun timeline(records: List<SessionWithTask>, start: Long, end: Long): List<TimelineEntry> =
     records.sortedBy { it.startTime }.mapNotNull { row ->
