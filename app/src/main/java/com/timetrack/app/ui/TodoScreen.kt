@@ -48,7 +48,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,22 +84,18 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?,
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PageHeader("待办", onBack) {
             TextButton(onClick = { add = mode }) { Text("＋ 添加") }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.weight(1f)) {
-                PeriodSegments(TodoScope.entries, mode, { if (it == TodoScope.DAY) "今天" else "本周" }, vm::setMode)
-            }
-            Text(
-                if (mode == TodoScope.DAY) "${Fmt.monthDay(day)} · ${Fmt.weekdayShort(day)}" else Fmt.weekRangeShort(TodoPeriod.weekStart(day)),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.End,
-            )
-        }
+        PeriodSegments(TodoScope.entries, mode, { if (it == TodoScope.DAY) "今天" else "本周" }, vm::setMode)
+        Text(
+            if (mode == TodoScope.DAY) "${Fmt.monthDay(day)} · ${Fmt.weekdayShort(day)}" else Fmt.weekRangeShort(TodoPeriod.weekStart(day)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         when {
             loaded == null -> Text("正在读取待办…", color = MaterialTheme.colorScheme.onSurfaceVariant)
             pending.isNotEmpty() -> {
@@ -173,7 +168,7 @@ private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, act
                 Box(Modifier.size(48.dp).toggleable(done, role = Role.Checkbox,
                     onValueChange = { tap(); vm.toggle(todo) }), contentAlignment = Alignment.Center) {
                     Crossfade(done, label = "待办完成") { checked ->
-                        if (checked) Icon(Icons.Filled.CheckCircle, null)
+                        if (checked) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
                         else Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                             Box(Modifier.size(20.dp).border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape))
                         }
@@ -181,7 +176,8 @@ private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, act
                 }
                 Column(Modifier.weight(1f).clickable(onClickLabel = "编辑待办", onClick = edit)
                     .padding(vertical = 6.dp)) {
-                    Text(todo.title, textDecoration = if (done) TextDecoration.LineThrough else null)
+                    Text(todo.title, textDecoration = if (done) TextDecoration.LineThrough else null,
+                        color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                     val detail = listOfNotNull(
                         "计时中".takeIf { active },
                         millis?.takeIf { it > 0 }?.let { Fmt.duration(it) },

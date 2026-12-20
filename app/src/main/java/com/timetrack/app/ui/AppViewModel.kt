@@ -64,7 +64,12 @@ data class TaskSessionsState(
 )
 
 data class LoadedTimer(val session: SessionWithTask?)
-data class TodayRecents(val day: LocalDate, val times: Map<Long, Long>, val lastSessionId: Long?)
+data class TodayRecents(
+    val day: LocalDate,
+    val times: Map<Long, Long>,
+    val lastSessionId: Long?,
+    val totalMillis: Long,
+)
 
 sealed interface CaptureStatus {
     data object Editing : CaptureStatus
@@ -148,7 +153,10 @@ class AppViewModel(
             val cutoff = clear?.takeIf { it.day == day }?.lastSessionId ?: 0L
             val shown = rows.filter { it.id > cutoff }.sortedWith(compareByDescending<SessionWithTask> { it.startTime }.thenByDescending { it.id })
             val totals = repo.dayFrom(shown, day, stamp).slices.associate { it.taskId to it.millis }
-            TodayRecents(day, shown.map { it.taskId }.distinct().associateWith { totals[it] ?: 0L }, shown.maxOfOrNull { it.id })
+            val totalMillis = if (shown.size == rows.size) totals.values.sum()
+                else repo.dayFrom(rows, day, stamp).slices.sumOf { it.millis }
+            TodayRecents(day, shown.map { it.taskId }.distinct().associateWith { totals[it] ?: 0L },
+                shown.maxOfOrNull { it.id }, totalMillis)
         }.distinctUntilChanged()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

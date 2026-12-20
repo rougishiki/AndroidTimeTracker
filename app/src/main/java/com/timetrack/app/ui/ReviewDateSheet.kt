@@ -178,7 +178,7 @@ internal fun ReviewDateSheet(
                             DateChoice(label, marked,
                                 if (selected) colors.onPrimary else if (value > today) colors.onSurfaceVariant.copy(alpha = .5f) else colors.onSurface,
                                 Modifier.weight(1f).heightIn(min = 53.dp).clip(RoundedCornerShape(13.dp))
-                                    .background(if (selected) colors.primary else colors.surfaceVariant)
+                                    .background(if (selected) colors.primary else Color.Transparent)
                                     .selectable(selected, enabled = value <= today, role = Role.Button, onClick = {
                                         when {
                                             isYear && mode == StatsMode.YEAR -> onPick(value)
@@ -216,7 +216,7 @@ internal fun ReviewDateSheet(
 
 @Composable
 private fun DateChoice(label: String, marked: Boolean, color: Color, modifier: Modifier) {
-    Box(modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
         Text(label, color = color, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
         if (marked) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
             .size(4.dp).background(color, CircleShape))

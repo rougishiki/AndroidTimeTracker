@@ -1,6 +1,11 @@
 package com.timetrack.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,11 +35,11 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +48,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -68,7 +73,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun StatsScreen(vm: AppViewModel, history: Boolean, onHistoryChange: (Boolean) -> Unit, onBack: () -> Unit) {
     val mode by vm.statsMode.collectAsStateWithLifecycle()
     val window by vm.reviewDates.collectAsStateWithLifecycle()
     val data by vm.review.collectAsStateWithLifecycle()
@@ -80,7 +85,6 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
     var picker by rememberSaveable { mutableStateOf(false) }
     var rangePicker by rememberSaveable { mutableStateOf(false) }
     var grouping by rememberSaveable { mutableStateOf(false) }
-    var history by rememberSaveable { mutableStateOf(false) }
     var distribution by rememberSaveable { mutableStateOf(false) }
     val showTimeline = window.current.days == 1L && (mode == StatsMode.DAY || custom)
     val editDay = editableReviewDay(mode, selection, window.current)
@@ -91,12 +95,10 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().then(if (picker) Modifier.blur(4.dp) else Modifier)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        PageHeader("回顾", onBack)
-        PeriodSegments(listOf(false, true), history, { if (it) "待办" else "计时" }, { history = it })
+        PageHeader("回顾", onBack) { ReviewSource(history, onHistoryChange) }
         PeriodSegments(StatsMode.entries, mode.takeUnless { custom }, label = StatsMode::label, onSelect = vm::setStatsMode)
         val through = window.current.until.minusDays(1)
         val label = when {
@@ -110,13 +112,21 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
             IconButton(enabled = !custom, onClick = { vm.shiftPeriod(-1) }) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一期")
             }
-            FilledTonalButton(onClick = { picker = true }, modifier = Modifier.weight(1f)) {
-                AnimatedContent(label, label = "回顾日期") {
-                    Text(it, textAlign = TextAlign.Center, modifier = Modifier.semantics {
-                        contentDescription = "$it，选择统计日期"
-                    })
+            Surface(onClick = { picker = true }, modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(label, Modifier.weight(1f, fill = false),
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+                        label = "回顾日期") {
+                        Text(it, textAlign = TextAlign.Center, modifier = Modifier.semantics {
+                            contentDescription = "$it，选择统计日期"
+                        })
+                    }
+                    Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp))
                 }
-                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp))
             }
             IconButton(enabled = !custom && !vm.isAtCurrentPeriod(), onClick = { vm.shiftPeriod(1) }) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一期")
@@ -125,18 +135,20 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
         if (history) {
             TodoHistory(vm, window.current, mode.takeUnless { custom }, onDrill = ::drill)
         } else if (review == null) {
-            DetailCard { Text("正在读取记录…") }
+            Text("正在读取记录…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             val total = review.current.sumOf { it.millis }
             val previous = review.previous.sumOf { it.millis }
             val delta = total - previous
-            DetailCard(tinted = true) {
+            Column(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("累计计时", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(Fmt.duration(total), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                Text(Fmt.duration(total), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Medium)
                 Text("上期 ${Fmt.duration(previous)} · ${if (delta >= 0L) "+" else "−"}${Fmt.duration(abs(delta))}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            HorizontalDivider()
             if (showTimeline) DayTimeline(vm, review, day, editable = editDay != null)
             else ActivityTrend(review, mode.takeUnless { custom }, today, onDrill = ::drill)
             Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (distribution) "收起时间分布" else "展开时间分布") {
@@ -163,6 +175,26 @@ fun StatsScreen(vm: AppViewModel, onBack: () -> Unit) {
         onRange = { from, through -> vm.chooseRange(from, through); rangePicker = false },
         onDismiss = { rangePicker = false },
     )
+}
+
+@Composable
+private fun ReviewSource(history: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant).selectableGroup()) {
+        listOf(false to "计时", true to "待办").forEach { (value, title) ->
+            val selected = history == value
+            Box(
+                Modifier.padding(2.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) colors.surface else Color.Transparent)
+                    .selectable(selected, role = Role.Tab, onClick = { onChange(value) })
+                    .heightIn(min = 48.dp).padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(title, style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) colors.primary else colors.onSurfaceVariant)
+            }
+        }
+    }
 }
 
 private val categoryColors = listOf(

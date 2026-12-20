@@ -70,7 +70,8 @@ internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate, e
         }
     }
     if (axis.activities.isEmpty()) {
-        DetailCard { Text("当天还没有计时记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text("当天还没有计时记录", Modifier.padding(vertical = 6.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
         CompactTimeline(axis, until, onEdit = if (editable) { record -> editing = record } else null)
     }
@@ -126,7 +127,7 @@ private fun CompactTimeline(axis: TimelineAxis, dayEnd: Long, onEdit: ((SessionW
                     }
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp))
-                            .background(lerp(colors.surface, tint, .12f))
+                            .background(lerp(colors.surface, tint, .075f))
                             .then(editAction)
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),

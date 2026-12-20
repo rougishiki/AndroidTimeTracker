@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -78,7 +77,7 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
         vm.startExisting(task, ago, onStarted)
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 8.dp)) {
         PageHeader(Page.RECENT.label, onBack)
         OutlinedTextField(
             search,
@@ -96,7 +95,7 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
                 unfocusedContainerColor = MaterialTheme.colorScheme.surface,
             ),
         )
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        LazyColumn(Modifier.weight(1f)) {
             if (suggestions.isNotEmpty()) {
                 item("frequent") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -104,22 +103,19 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
                         Text("近 14 天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                item("suggestions") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        suggestions.forEach { task ->
-                            val active = running?.taskId == task.id
-                            val detail = when {
-                                active -> "计时中"
-                                task.pinnedAt > 0L -> "已固定"
-                                else -> "${counts[task.id]} 天有记录"
-                            }
-                            FrequentTile(task, detail, Modifier.weight(1f),
-                                onStart = { if (active) onStarted() else start(task) },
-                                onOptions = { optionsId = task.id },
-                            )
-                        }
-                        repeat(3 - suggestions.size) { Spacer(Modifier.weight(1f)) }
+                items(suggestions, key = { "frequent-${it.id}" }) { task ->
+                    val active = running?.taskId == task.id
+                    val detail = when {
+                        active -> "计时中"
+                        task.pinnedAt > 0L -> "已固定"
+                        else -> "${counts[task.id]} 天有记录"
                     }
+                    HorizontalDivider()
+                    RecentTaskRow(task, active, millis[task.id] ?: 0L,
+                        onStart = { if (active) onStarted() else start(task) },
+                        onOptions = { optionsId = task.id },
+                        detail = detail,
+                    )
                 }
                 item("separator") { HorizontalDivider(Modifier.padding(top = 5.dp)) }
             }
@@ -139,6 +135,7 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
             }
             items(recent, key = { "today-${it.id}" }) { task ->
                 val active = running?.taskId == task.id
+                HorizontalDivider()
                 RecentTaskRow(task, active, millis[task.id] ?: 0L, onStart = {
                     if (active) onStarted() else start(task)
                 }, onOptions = { optionsId = task.id })
@@ -161,28 +158,19 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FrequentTile(task: Task, detail: String, modifier: Modifier, onStart: () -> Unit, onOptions: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(modifier, shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant) {
-        Column(Modifier.combinedClickable(
-            onClickLabel = "开始或查看计时", onLongClickLabel = "任务选项", role = Role.Button,
-            onClick = onStart, onLongClick = onOptions,
-        ).heightIn(min = 86.dp).padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp), tint = colors.primary)
-            Text(task.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun RecentTaskRow(task: Task, active: Boolean, millis: Long, onStart: () -> Unit, onOptions: () -> Unit) {
+private fun RecentTaskRow(
+    task: Task,
+    active: Boolean,
+    millis: Long,
+    onStart: () -> Unit,
+    onOptions: () -> Unit,
+    detail: String? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(17.dp),
-        color = if (active) colors.secondaryContainer else colors.surface,
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) colors.secondaryContainer else colors.background,
     ) {
         Row(
             Modifier.combinedClickable(
@@ -191,18 +179,18 @@ private fun RecentTaskRow(task: Task, active: Boolean, millis: Long, onStart: ()
                 role = Role.Button,
                 onClick = onStart,
                 onLongClick = onOptions,
-            ).padding(start = 13.dp, top = 7.dp, bottom = 7.dp),
+            ).heightIn(min = 54.dp).padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(35.dp).background(colors.surfaceVariant, RoundedCornerShape(10.dp)),
+            Box(Modifier.size(27.dp),
                 contentAlignment = Alignment.Center) {
                 if (task.symbol.isNotBlank()) Text(task.symbol)
                 else Box(Modifier.size(10.dp).background(Color(task.colorArgb), CircleShape))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(task.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val description = listOfNotNull(
+                val description = detail ?: listOfNotNull(
                     "计时中".takeIf { active },
                     task.category.takeIf { it.isNotBlank() },
                     "今日 ${Fmt.duration(millis)}".takeIf { millis > 0L },
@@ -211,7 +199,7 @@ private fun RecentTaskRow(task: Task, active: Boolean, millis: Long, onStart: ()
                     Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (task.dailyGoalMinutes > 0) {
+                if (detail == null && task.dailyGoalMinutes > 0) {
                     LinearProgressIndicator(
                         progress = { (millis.toFloat() / (task.dailyGoalMinutes * 60_000L)).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),

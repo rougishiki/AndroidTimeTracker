@@ -44,6 +44,7 @@ import com.timetrack.app.OpenRequest
 import com.timetrack.app.TimerWidget
 import com.timetrack.app.TimeTrackApp
 import com.timetrack.app.data.SessionWithTask
+import com.timetrack.app.data.StatsMode
 import com.timetrack.app.service.TimerService
 import com.timetrack.app.util.Fmt
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +76,8 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var draft by rememberSaveable { mutableStateOf("") }
     var adjustId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var reviewTodos by rememberSaveable { mutableStateOf(false) }
+    var reviewFromHome by rememberSaveable { mutableStateOf(false) }
 
     val timer by vm.running.collectAsStateWithLifecycle()
     val running = timer?.session
@@ -95,8 +98,9 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
     }
 
     fun backToMenu() {
+        val showMenu = page != Page.REVIEW || !reviewFromHome
         page = Page.TIMER
-        sheet = Sheet.MENU
+        sheet = if (showMenu) Sheet.MENU else null
     }
 
     BackHandler(page != Page.TIMER && sheet == null) {
@@ -181,8 +185,7 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
             }
         },
     ) { insets ->
-        val background = if (page == Page.TIMER) Modifier.timerBackdrop() else Modifier.background(MaterialTheme.colorScheme.background)
-        Box(Modifier.fillMaxSize().then(background).padding(insets), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             Box(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
                 pageStates.SaveableStateProvider(page.name) {
                     when (page) {
@@ -192,12 +195,19 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
                             onMore = { sheet = Sheet.MENU },
                             onStop = { if (running?.todoId != null) adjustId = running.id else vm.stop() },
                             onAdjust = { adjustId = running?.id },
+                            onReview = {
+                                vm.setStatsMode(StatsMode.DAY)
+                                vm.goToToday()
+                                reviewTodos = false
+                                reviewFromHome = true
+                                page = Page.REVIEW
+                            },
                         )
                         Page.RECENT -> RecentTasksScreen(vm, running, ::backToMenu, onStarted = {
                             if (page == Page.RECENT) page = Page.TIMER
                         })
                         Page.TODO -> TodoScreen(todoVm, vm, running, ::backToMenu)
-                        Page.REVIEW -> StatsScreen(vm, ::backToMenu)
+                        Page.REVIEW -> StatsScreen(vm, reviewTodos, { reviewTodos = it }, ::backToMenu)
                         Page.SETTINGS -> SettingsScreen(
                             vm, app.preferences, onBack = ::backToMenu, openBackup = { page = Page.BACKUP },
                         )
@@ -222,7 +232,11 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
                 onClose = ::closeCapture,
             )
         }
-        Sheet.MENU -> MoreSheet(onSelect = { page = it; sheet = null }, onClose = { sheet = null })
+        Sheet.MENU -> MoreSheet(onSelect = {
+            reviewFromHome = false
+            page = it
+            sheet = null
+        }, onClose = { sheet = null })
         null -> Unit
     }
     taskSessions?.let {

@@ -105,6 +105,7 @@ private fun parseTime(text: String): Int? {
     return hour * 60 + minute
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun RecordEditor(
     vm: AppViewModel,
@@ -134,38 +135,30 @@ fun RecordEditor(
     val span = edit?.let { vm.preview(it, originalStart, originalEnd) }
     LaunchedEffect(Unit) { vm.editError.value = null }
     LaunchedEffect(error) { if (error != null) submitted = false }
-    AlertDialog(
-        onDismissRequest = { if (!submitted) onDismiss() },
-        title = { Text(if (record != null) "修改记录" else "补记时间") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (record == null && taskId == null) {
-                    OutlinedTextField(name, { name = it }, label = { Text("任务名称") }, singleLine = true)
-                }
-                PickDate("开始日期", LocalDate.ofEpochDay(startDay)) { startDay = it.toEpochDay() }
-                TimeField("开始时间", start) { start = it }
-                PickDate("结束日期", LocalDate.ofEpochDay(endDay)) { endDay = it.toEpochDay() }
-                TimeField("结束时间", end) { end = it }
-                Text(error ?: span?.let { "共 ${Fmt.duration(it.endTime - it.startTime)}" } ?: "请输入有效的起止时间",
-                    color = if (error != null || span == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                if (record != null && record.endTime == null) Text("保存后结束这段计时")
-                if (record != null && onDelete != null) {
-                    TextButton(enabled = !submitted, onClick = { confirmDelete = true }) {
-                        Text("删除记录", color = MaterialTheme.colorScheme.error)
-                    }
-                }
+    TimerSheet(if (record != null) "修改记录" else "补记时间", "取消编辑记录", onDismiss, !submitted) {
+        if (record == null && taskId == null) {
+            OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(),
+                label = { Text("任务名称") }, singleLine = true)
+        }
+        PickDate("开始日期", LocalDate.ofEpochDay(startDay)) { startDay = it.toEpochDay() }
+        TimeField("开始时间", start) { start = it }
+        PickDate("结束日期", LocalDate.ofEpochDay(endDay)) { endDay = it.toEpochDay() }
+        TimeField("结束时间", end) { end = it }
+        Text(error ?: span?.let { "共 ${Fmt.duration(it.endTime - it.startTime)}" } ?: "请输入有效的起止时间",
+            color = if (error != null || span == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        if (record != null && record.endTime == null) Text("保存后结束这段计时")
+        CapsuleAction("保存", enabled = !submitted && span != null && (record != null || taskId != null || name.isNotBlank()),
+            onClick = {
+                submitted = true
+                vm.editError.value = null
+                vm.saveRecord(name, checkNotNull(edit), record?.id, taskId, originalEnd, onDismiss)
+            })
+        if (record != null && onDelete != null) {
+            TextButton(enabled = !submitted, onClick = { confirmDelete = true }) {
+                Text("删除记录", color = MaterialTheme.colorScheme.error)
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !submitted && span != null && (record != null || taskId != null || name.isNotBlank()),
-                onClick = {
-                    submitted = true
-                    vm.editError.value = null
-                    vm.saveRecord(name, checkNotNull(edit), record?.id, taskId, originalEnd, onDismiss)
-                }) { Text("保存") }
-        },
-        dismissButton = { TextButton(enabled = !submitted, onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
     if (confirmDelete && record != null && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
