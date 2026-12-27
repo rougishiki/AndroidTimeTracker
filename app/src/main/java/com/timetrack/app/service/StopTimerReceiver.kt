@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.timetrack.app.TimeTrackApp
-import com.timetrack.app.TimerWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,15 +29,21 @@ import kotlinx.coroutines.launch
 class StopTimerReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_STOP) return
+        val action = intent.action ?: return
         val app = context.applicationContext as? TimeTrackApp ?: return
 
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val id = intent.getLongExtra(EXTRA_SESSION_ID, -1)
-                if (app.repository.stopRunning(id.takeIf { it > 0 }) != null) TimerService.hide(context)
-                TimerWidget.refresh(app)
+                when (action) {
+                    Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED -> TimerExpiry.reconcile(app)
+                    ACTION_STOP, ACTION_EXPIRE -> {
+                        val id = intent.getLongExtra(EXTRA_SESSION_ID, -1)
+                        if (id > 0 && app.repository.stopRunning(id, onlyIfExpired = action == ACTION_EXPIRE) != null) {
+                            TimerExpiry.refresh(app)
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 // Nothing useful to say here. If stopping failed the interval is
                 // still open and the notification still shows it, which is the
@@ -51,6 +56,7 @@ class StopTimerReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_STOP = "com.timetrack.app.action.STOP"
+        const val ACTION_EXPIRE = "com.timetrack.app.action.EXPIRE"
         const val EXTRA_SESSION_ID = "session_id"
     }
 }

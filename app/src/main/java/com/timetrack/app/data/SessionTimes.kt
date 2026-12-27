@@ -11,6 +11,9 @@ data class WallTime(val day: LocalDate, val minutes: Int)
 
 data class SessionEdit(val start: WallTime, val end: WallTime)
 
+internal fun SessionWithTask.endAt(now: Long): Long =
+    endTime ?: SessionTimes.timerEnd(startTime, now)
+
 /**
  * Turns the wall-clock times a user typed back into an interval.
  *
@@ -39,6 +42,15 @@ data class SessionEdit(val start: WallTime, val end: WallTime)
  * without a device. [TimeTrackRepository] is what supplies the zone.
  */
 object SessionTimes {
+
+    const val MAX_TIMER_MINUTES = 120
+    const val MAX_TIMER_MILLIS = MAX_TIMER_MINUTES * 60_000L
+
+    fun timerEnd(start: Long, requestedEnd: Long): Long =
+        requestedEnd.coerceIn(start, start + MAX_TIMER_MILLIS)
+
+    fun nextMidnight(time: Long, zone: ZoneId): Long =
+        dayOf(time, zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 
     fun resolve(edit: SessionEdit, zone: ZoneId, originalStart: Long? = null, originalEnd: Long? = null): SessionSpan? {
         fun endpoint(value: WallTime, original: Long?): Long {

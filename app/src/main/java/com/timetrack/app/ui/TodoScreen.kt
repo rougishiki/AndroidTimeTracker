@@ -39,24 +39,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.Todo
 import com.timetrack.app.data.TodoPeriod
 import com.timetrack.app.data.TodoScope
 import com.timetrack.app.util.Fmt
-import kotlin.math.roundToInt
+import kotlin.math.abs
+
+private data class TodoRowBounds(val center: Float, val height: Int)
 
 @Composable
 fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?, onBack: () -> Unit) {
@@ -73,11 +79,68 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?,
 
     @Composable
     fun Rows(rows: List<Todo>) {
+        val ids = rows.map(Todo::id)
+        val bounds = remember(mode, day) { mutableStateMapOf<Long, TodoRowBounds>() }
+        var dragging by remember(ids) { mutableStateOf<Long?>(null) }
+        var distance by remember(ids) { mutableStateOf(0f) }
+
+        fun destination(): Int {
+            val center = dragging?.let(bounds::get)?.center ?: return -1
+            return ids.indices.minByOrNull { index ->
+                bounds[ids[index]]?.let { abs(it.center - center - distance) } ?: Float.MAX_VALUE
+            } ?: -1
+        }
+
+        fun finishDrag() {
+            dragging = null
+            distance = 0f
+        }
+
+        val from = dragging?.let(ids::indexOf) ?: -1
+        val to = destination()
+        val height = dragging?.let(bounds::get)?.height?.toFloat() ?: 0f
         Column {
             rows.forEachIndexed { index, todo ->
                 key(todo.id) {
-                    if (index > 0) HorizontalDivider()
-                    ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id], { editing = todo }, { options = todo })
+                    val held = dragging == todo.id
+                    val shift = when {
+                        held -> distance
+                        from >= 0 && index > from && index <= to -> -height
+                        to >= 0 && index >= to && index < from -> height
+                        else -> 0f
+                    }
+                    val drag = if (rows.size < 2) Modifier else Modifier.pointerInput(ids, todo.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { if (dragging == null) dragging = todo.id },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                val center = bounds[todo.id]?.center
+                                val first = bounds[ids.first()]?.center
+                                val last = bounds[ids.last()]?.center
+                                if (dragging == todo.id && center != null && first != null && last != null && first <= last) {
+                                    distance = (distance + amount.y).coerceIn(first - center, last - center)
+                                }
+                            },
+                            onDragEnd = {
+                                val target = destination()
+                                if (dragging == todo.id) {
+                                    if (target >= 0 && target != index) vm.moveBy(todo, target - index)
+                                    finishDrag()
+                                }
+                            },
+                            onDragCancel = { if (dragging == todo.id) finishDrag() },
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().zIndex(if (held) 1f else 0f)
+                        .onGloballyPositioned {
+                            bounds[todo.id] = TodoRowBounds(it.positionInParent().y + it.size.height / 2f, it.size.height)
+                        }.then(drag)) {
+                        Column(Modifier.graphicsLayer { translationY = shift }) {
+                            if (index > 0) HorizontalDivider()
+                            ChecklistRow(todo, vm, timer, active?.todoId == todo.id, timed[todo.id],
+                                held, { editing = todo }, { options = todo })
+                        }
+                    }
                 }
             }
         }
@@ -135,8 +198,6 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?,
                     TextButton(onClick = { vm.moveToNext(todo); options = null }) {
                         Text(if (todo.scope == TodoScope.DAY) "移到下一天" else "移到下一周")
                     }
-                    TextButton(onClick = { vm.moveBy(todo, -1); options = null }) { Text("上移") }
-                    TextButton(onClick = { vm.moveBy(todo, 1); options = null }) { Text("下移") }
                     TextButton(onClick = { vm.setRepeating(todo, true); options = null }) {
                         Text(if (todo.scope == TodoScope.DAY) "每天重复" else "每周重复")
                     }
@@ -150,9 +211,8 @@ fun TodoScreen(vm: TodoViewModel, timer: AppViewModel, active: SessionWithTask?,
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, active: Boolean, millis: Long?,
-    edit: () -> Unit, options: () -> Unit) {
+    held: Boolean, edit: () -> Unit, options: () -> Unit) {
     val tap = rememberFirmTap()
-    val step = with(LocalDensity.current) { 56.dp.toPx() }
     val done = todo.doneAt != null
     val swipe = rememberSwipeToDismissBoxState()
     LaunchedEffect(swipe.currentValue) {
@@ -163,7 +223,13 @@ private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, act
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(end = 12.dp),
                 contentAlignment = Alignment.CenterEnd) { Icon(Icons.Filled.Delete, "删除") }
         }) {
-        Surface(color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.background) {
+        val colors = MaterialTheme.colorScheme
+        val tint = when {
+            held -> colors.primaryContainer
+            active -> colors.secondaryContainer
+            else -> colors.background
+        }
+        Surface(color = tint, shadowElevation = if (held) 4.dp else 0.dp) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).toggleable(done, role = Role.Checkbox,
                     onValueChange = { tap(); vm.toggle(todo) }), contentAlignment = Alignment.Center) {
@@ -185,19 +251,12 @@ private fun ChecklistRow(todo: Todo, vm: TodoViewModel, timer: AppViewModel, act
                     ).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall)
                 }
-                if (!done && !active) IconButton(onClick = { tap(); timer.startTodo(todo) }) { Icon(Icons.Filled.PlayArrow, "开始待办计时") }
-                IconButton(onClick = options, modifier = Modifier.pointerInput(todo.id) {
-                    var travel = 0f
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { travel = 0f },
-                        onDragEnd = {
-                            if (kotlin.math.abs(travel) >= step / 2) {
-                                vm.moveBy(todo, (travel / step).roundToInt().let { if (it == 0) if (travel > 0) 1 else -1 else it })
-                            }
-                        },
-                        onDrag = { change, amount -> change.consume(); travel += amount.y },
-                    )
-                }) { Icon(Icons.Filled.MoreVert, "待办选项。长按拖动排序") }
+                if (!done && !active) {
+                    IconButton(onClick = { tap(); timer.startTodo(todo) }) {
+                        Icon(Icons.Filled.PlayArrow, "开始待办计时")
+                    }
+                }
+                IconButton(onClick = options) { Icon(Icons.Filled.MoreVert, "待办选项") }
             }
         }
     }

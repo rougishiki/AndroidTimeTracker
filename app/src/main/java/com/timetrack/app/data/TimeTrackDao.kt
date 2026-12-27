@@ -14,7 +14,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category, t.tags AS tags
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.endTime IS NULL
         ORDER BY s.startTime DESC LIMIT 1
@@ -24,10 +24,6 @@ interface TimeTrackDao {
 
     @Query("SELECT * FROM sessions WHERE endTime IS NULL ORDER BY startTime DESC LIMIT 1")
     suspend fun getRunningSession(): Session?
-
-    /** Closes every dangling interval at once, guarding against corrupted state. */
-    @Query("UPDATE sessions SET endTime = MAX(startTime, :endTime) WHERE endTime IS NULL")
-    suspend fun closeRunningSessions(endTime: Long): Int
 
     @Insert
     suspend fun insertSession(session: Session): Long
@@ -49,6 +45,9 @@ interface TimeTrackDao {
     @Update
     suspend fun updateTask(task: Task)
 
+    @Query("UPDATE tasks SET tags = :tags WHERE id = :id")
+    suspend fun setTags(id: Long, tags: String)
+
     // ---------- reporting ----------
 
     /**
@@ -59,7 +58,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category, t.tags AS tags
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
         ORDER BY s.startTime ASC
@@ -68,7 +67,7 @@ interface TimeTrackDao {
     suspend fun getSessionsOverlapping(since: Long, until: Long): List<SessionWithTask>
 
     @Query("""
-        SELECT s.*, t.name AS taskName, t.colorArgb AS taskColorArgb, t.category AS category
+        SELECT s.*, t.name AS taskName, t.colorArgb AS taskColorArgb, t.category AS category, t.tags AS tags
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
         ORDER BY s.startTime, s.id
@@ -85,7 +84,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category, t.tags AS tags
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         ORDER BY s.startTime ASC
         """
@@ -132,7 +131,7 @@ interface TimeTrackDao {
     @Query(
         """
         SELECT s.id AS id, s.taskId AS taskId, s.startTime AS startTime, s.endTime AS endTime,
-               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category
+               t.name AS taskName, t.colorArgb AS taskColorArgb, s.todoId AS todoId, t.category AS category, t.tags AS tags
         FROM sessions s JOIN tasks t ON t.id = s.taskId
         WHERE s.taskId = :taskId AND s.startTime < :until AND (s.endTime IS NULL OR s.endTime > :since)
         ORDER BY s.startTime ASC

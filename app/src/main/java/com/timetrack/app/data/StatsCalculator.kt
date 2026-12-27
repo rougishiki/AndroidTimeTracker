@@ -105,7 +105,7 @@ object StatsCalculator {
         windowEnd: Long,
         now: Long,
     ): Long {
-        val end = (session.endTime ?: now).coerceAtLeast(session.startTime)
+        val end = session.endAt(now).coerceAtLeast(session.startTime)
         val from = maxOf(session.startTime, windowStart)
         val to = minOf(end, windowEnd)
         return (to - from).coerceAtLeast(0L)

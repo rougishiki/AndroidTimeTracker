@@ -18,7 +18,7 @@ interface TodoDao {
         """
         SELECT * FROM todos
         WHERE scope = :scope AND periodKey = :periodKey
-        ORDER BY (doneAt IS NOT NULL) ASC, CASE WHEN position = 0 THEN id ELSE position END, id
+        ORDER BY (doneAt IS NOT NULL), (position = 0), position, id
         """
     )
     fun observePeriod(scope: TodoScope, periodKey: String): Flow<List<Todo>>
@@ -27,7 +27,7 @@ interface TodoDao {
         SELECT * FROM todos
         WHERE (scope = 'DAY' AND periodKey >= :dayStart AND periodKey < :dayEnd)
            OR (scope = 'WEEK' AND periodKey >= :weekStart AND periodKey < :weekEnd)
-        ORDER BY periodKey, CASE WHEN position = 0 THEN id ELSE position END, id
+        ORDER BY periodKey, (position = 0), position, id
     """)
     fun observeReview(dayStart: String, dayEnd: String, weekStart: String, weekEnd: String): Flow<List<Todo>>
 
@@ -40,7 +40,7 @@ interface TodoDao {
     @Update
     suspend fun update(todo: Todo)
 
-    @Query("SELECT * FROM todos WHERE scope = :scope AND periodKey = :key ORDER BY CASE WHEN position = 0 THEN id ELSE position END, id")
+    @Query("SELECT * FROM todos WHERE scope = :scope AND periodKey = :key ORDER BY (position = 0), position, id")
     suspend fun getPeriod(scope: TodoScope, key: String): List<Todo>
 
     @Query("SELECT * FROM todos WHERE repeatEvery > 0 ORDER BY id")
@@ -52,6 +52,9 @@ interface TodoDao {
     /** Passing null un-completes the item; the previous timestamp is not kept. */
     @Query("UPDATE todos SET doneAt = :doneAt WHERE id = :id")
     suspend fun setDoneAt(id: Long, doneAt: Long?)
+
+    @Query("UPDATE todos SET position = :position WHERE id = :id")
+    suspend fun setPosition(id: Long, position: Long)
 
     @Query("UPDATE todos SET title = :title WHERE id = :id")
     suspend fun rename(id: Long, title: String)

@@ -1,6 +1,7 @@
 package com.timetrack.app.data
 
 import androidx.room.migration.Migration
+import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
@@ -54,5 +55,35 @@ val MIGRATION_2_3: Migration = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE todos ADD COLUMN repeatEvery INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE todos ADD COLUMN repeatedFrom INTEGER")
         db.execSQL("ALTER TABLE todos ADD COLUMN generatedThrough TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `ideas` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `content` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)",
+        )
+    }
+}
+
+val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `tags` (`tagKey` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`tagKey`))")
+        val existing = db.query("SELECT tags FROM tasks WHERE tags != ''").use { cursor ->
+            buildList { while (cursor.moveToNext()) addAll(TagNames.parse(cursor.getString(0))) }
+        }
+        seedTags(db, TagNames.defaults + existing)
+    }
+}
+
+internal object SeedActivityTags : RoomDatabase.Callback() {
+    override fun onCreate(db: SupportSQLiteDatabase) = seedTags(db, TagNames.defaults)
+}
+
+private fun seedTags(db: SupportSQLiteDatabase, names: List<String>) {
+    names.filter(TagNames::valid).distinctBy(TagNames::key).forEach { name ->
+        db.execSQL("INSERT OR IGNORE INTO tags (tagKey, name) VALUES (?, ?)", arrayOf(TagNames.key(name), name))
     }
 }

@@ -41,11 +41,11 @@ fun SettingsScreen(vm: AppViewModel, preferences: Preferences, onBack: () -> Uni
         }
         HorizontalDivider()
         Text("忘停提醒", style = MaterialTheme.typography.titleMedium)
-        Text("打开应用时，提醒你检查持续过久的计时。", style = MaterialTheme.typography.bodySmall)
+        Text("打开应用时显示提醒。每次计时满 2 小时自动结束。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(0, 2, 4, 8, 12).forEach { hours ->
-                FilterChip(hours == reminder, { preferences.setReminder(hours) },
-                    { Text(if (hours == 0) "关" else "${hours}h") })
+            listOf(0, 30, 60, 90).forEach { minutes ->
+                FilterChip(minutes == reminder, { preferences.setReminder(minutes) },
+                    { Text(if (minutes == 0) "关" else "${minutes} 分") })
             }
         }
         HorizontalDivider()

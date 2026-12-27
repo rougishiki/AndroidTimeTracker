@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReviewTest {
+
+    @Test
+    fun `suggests only whole minute gaps between overlapping records`() {
+        val rows = listOf(
+            SessionWithTask(1, 1, 60_000L, 180_001L, "A", 0),
+            SessionWithTask(2, 2, 120_000L, 239_999L, "B", 0),
+            SessionWithTask(3, 3, 360_005L, null, "C", 0),
+        )
+        assertEquals(listOf(SessionSpan(0L, 60_000L), SessionSpan(240_000L, 360_000L)),
+            timelineGaps(rows, 0L, 500_000L))
+        assertEquals(emptyList<SessionSpan>(), timelineGaps(rows, 0L, 59_999L))
+    }
     @Test
     fun reviewEditingIsLimitedToAnExplicitDayRegardlessOfItsAge() {
         val today = LocalDate.of(2026, 12, 14)

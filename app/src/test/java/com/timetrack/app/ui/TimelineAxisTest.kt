@@ -54,9 +54,14 @@ class TimelineAxisTest {
         assertTrue(live.ticks.first().showSeconds)
         assertTrue(live.ticks.last().running)
 
-        val past = timelineAxis(timeline(listOf(row), 0, dayEnd), dayEnd)
+        val late = row.copy(startTime = time(23, 30))
+        val past = timelineAxis(timeline(listOf(late), 0, dayEnd), dayEnd)
         assertEquals(dayEnd, past.ticks.last().time)
         assertFalse(past.ticks.last().running)
+
+        val expired = timelineAxis(timeline(listOf(row), 0, dayEnd), dayEnd)
+        assertEquals(time(11, 0), expired.ticks.last().time)
+        assertFalse(expired.ticks.last().running)
     }
 
     @Test

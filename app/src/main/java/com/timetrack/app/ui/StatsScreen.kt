@@ -73,19 +73,22 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun StatsScreen(vm: AppViewModel, history: Boolean, onHistoryChange: (Boolean) -> Unit, onBack: () -> Unit) {
+fun StatsScreen(vm: AppViewModel, todoVm: TodoViewModel, history: Boolean, onHistoryChange: (Boolean) -> Unit, onBack: () -> Unit) {
     val mode by vm.statsMode.collectAsStateWithLifecycle()
     val window by vm.reviewDates.collectAsStateWithLifecycle()
     val data by vm.review.collectAsStateWithLifecycle()
+    val tags by vm.tags.collectAsStateWithLifecycle()
+    val tagKey by vm.reviewTag.collectAsStateWithLifecycle()
     val selection by vm.customRange.collectAsStateWithLifecycle()
     val today by vm.calendarDay.collectAsStateWithLifecycle(initialValue = vm.today())
-    val review = data?.takeIf { it.window == window }
+    val review = data?.takeIf { it.window == window && it.tagKey == tagKey }
     val custom = selection != null
     val day = window.current.start
     var picker by rememberSaveable { mutableStateOf(false) }
     var rangePicker by rememberSaveable { mutableStateOf(false) }
     var grouping by rememberSaveable { mutableStateOf(false) }
     var distribution by rememberSaveable { mutableStateOf(false) }
+    var tagPicker by rememberSaveable { mutableStateOf(false) }
     val showTimeline = window.current.days == 1L && (mode == StatsMode.DAY || custom)
     val editDay = editableReviewDay(mode, selection, window.current)
 
@@ -132,8 +135,15 @@ fun StatsScreen(vm: AppViewModel, history: Boolean, onHistoryChange: (Boolean) -
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一期")
             }
         }
+        if (!history && tags.isNotEmpty()) {
+            val tagName = tags.firstOrNull { it.tagKey == tagKey }?.name
+            TextButton(onClick = { tagPicker = true }) {
+                Text(if (tagName == null) "全部标签" else "标签 · $tagName")
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
+            }
+        }
         if (history) {
-            TodoHistory(vm, window.current, mode.takeUnless { custom }, onDrill = ::drill)
+            TodoHistory(vm, todoVm, window.current, mode.takeUnless { custom }, today, onDrill = ::drill)
         } else if (review == null) {
             Text("正在读取记录…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -163,6 +173,21 @@ fun StatsScreen(vm: AppViewModel, history: Boolean, onHistoryChange: (Boolean) -
                     review.current.firstOrNull { it.taskId.toString() == id }?.let { vm.openTaskSessions(it, editDay) }
                 } else null)
         }
+    }
+    if (!history && tagPicker) {
+        AlertDialog(
+            onDismissRequest = { tagPicker = false },
+            title = { Text("按标签筛选") },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    TextButton(onClick = { vm.filterReviewBy(null); tagPicker = false }) { Text("全部标签") }
+                    tags.forEach { tag ->
+                        TextButton(onClick = { vm.filterReviewBy(tag); tagPicker = false }) { Text(tag.name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { tagPicker = false }) { Text("取消") } },
+        )
     }
     if (picker) ReviewDateSheet(vm, mode, selection?.start ?: vm.currentDate(), today, history,
         onPick = { vm.chooseDate(it); picker = false },

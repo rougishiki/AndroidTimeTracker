@@ -138,6 +138,7 @@ fun ExportScreen(vm: AppViewModel) {
         operate("恢复失败，原有记录已保留") {
             val result = backups.restore(data, replace)
             message = "${if (replace) "已恢复" else "已合并"} ${result.tasks} 个任务、${result.sessions} 段计时、${result.todos} 条待办"
+            if (data.ideas != null) message += "、${result.ideas} 条长期想法"
         }
     }
 
@@ -191,6 +192,8 @@ fun ExportScreen(vm: AppViewModel) {
             text = {
                 Column {
                     Text("文件包含 ${data.tasks.size} 个任务、${data.sessions.size} 段计时、${data.todos.size} 条待办。")
+                    data.ideas?.let { Text("另有 ${it.size} 条长期想法。") }
+                    data.tagNames?.let { Text("${it.size} 个标签") }
                     Text(when {
                         replacing -> "恢复会替换本机记录。"
                         !data.complete -> "这是历史导出文件，可以合并已有记录。"

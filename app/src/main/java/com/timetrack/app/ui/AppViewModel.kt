@@ -5,19 +5,23 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.timetrack.app.data.ActivityTag
 import com.timetrack.app.data.DateSpan
 import com.timetrack.app.data.ExportRange
+import com.timetrack.app.data.Idea
 import com.timetrack.app.data.Preferences
 import com.timetrack.app.data.RecentClear
 import com.timetrack.app.data.RenameOutcome
 import com.timetrack.app.data.ReviewData
 import com.timetrack.app.data.reviewWindow
 import com.timetrack.app.data.SessionEdit
+import com.timetrack.app.data.SessionSpan
 import com.timetrack.app.data.SessionTimes
 import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.StatsMode
 import com.timetrack.app.data.StatsPeriod
 import com.timetrack.app.data.Task
+import com.timetrack.app.data.TagNames
 import com.timetrack.app.data.TaskSlice
 import com.timetrack.app.data.TimeTrackRepository
 import com.timetrack.app.data.Todo
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +102,7 @@ class AppViewModel(
 
     /** Null until Room has reported whether or not a timer is running. */
     val running: StateFlow<LoadedTimer?> = repo.observeRunningSession()
+        .onStart { repo.stopRunning(onlyIfExpired = true) }
         .map { LoadedTimer(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -112,14 +118,56 @@ class AppViewModel(
      * reminder that works the rest of the time.
      */
     val longRunning: StateFlow<SessionWithTask?> =
-        combine(running, now, preferences.reminder) { current, stamp, hours ->
+        combine(running, now, preferences.reminder) { current, stamp, minutes ->
             current?.session?.takeIf {
-                hours > 0 && SessionTimes.isProbablyForgotten(it.startTime, stamp, hours * 3_600_000L)
+                minutes > 0 && SessionTimes.isProbablyForgotten(it.startTime, stamp, minutes * 60_000L)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val recentTasks: StateFlow<List<Task>> = repo.observeRecentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val ideas = repo.observeIdeas().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val tags = repo.observeTags().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val requestedTag = MutableStateFlow<String?>(null)
+    val reviewTag = combine(requestedTag, tags) { key, catalog ->
+        key?.takeIf { value -> catalog.any { it.tagKey == value } }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun filterReviewBy(tag: ActivityTag?) {
+        requestedTag.value = tag?.tagKey
+    }
+
+    fun createTag(name: String, finished: (String) -> Unit) = write("新建标签失败") {
+        finished(repo.createTag(name))
+    }
+
+    fun renameTag(tag: ActivityTag, name: String) = write("重命名标签失败") {
+        repo.renameTag(tag, name)
+        if (requestedTag.value == tag.tagKey) requestedTag.value = TagNames.key(name)
+    }
+
+    fun deleteTag(tag: ActivityTag) = write("删除标签失败") {
+        repo.deleteTag(tag)
+        if (requestedTag.value == tag.tagKey) requestedTag.value = null
+    }
+
+    fun saveIdea(id: Long?, content: String, finished: (Boolean) -> Unit) = write("保存想法失败") {
+        var saved = false
+        try {
+            repo.saveIdea(id, content)
+            saved = true
+        } finally {
+            finished(saved)
+        }
+    }
+
+    fun deleteIdea(idea: Idea) = write("删除想法失败") {
+        if (repo.deleteIdea(idea)) {
+            _undo.value = UndoAction("已删除想法") { repo.restoreIdea(idea); true }
+        }
+    }
 
     private val _statsDate = MutableStateFlow(repo.today())
     val statsDate: StateFlow<LocalDate> = _statsDate.asStateFlow()
@@ -140,9 +188,10 @@ class AppViewModel(
         combine(repo.observeRecords(window.previous.start, window.current.until), now) { rows, stamp ->
             val hasLive = rows.any { it.endTime == null }
             Triple(window, rows, if (hasLive) stamp else null)
-        }.distinctUntilChanged().mapLatest { (dates, rows, stamp) ->
+        }.distinctUntilChanged().combine(reviewTag) { data, tag -> data to tag }.mapLatest { (data, tag) ->
+            val (dates, rows, stamp) = data
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                repo.reviewFrom(rows, dates, stamp ?: System.currentTimeMillis())
+                repo.reviewFrom(rows, dates, stamp ?: System.currentTimeMillis(), tag)
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
@@ -258,13 +307,13 @@ class AppViewModel(
     private val _capture = MutableStateFlow<CaptureStatus>(CaptureStatus.Editing)
     val capture = _capture.asStateFlow()
 
-    fun submitCapture(rawName: String) {
+    fun submitCapture(rawName: String, tags: String?) {
         if (rawName.isBlank() || _capture.value == CaptureStatus.Saving) return
         _capture.value = CaptureStatus.Saving
         viewModelScope.launch {
             editLock.withLock {
                 _capture.value = try {
-                    changeTimer(name = rawName)
+                    changeTimer(name = rawName, tags = tags)
                     CaptureStatus.Started
                 } catch (e: CancellationException) {
                     throw e
@@ -295,8 +344,8 @@ class AppViewModel(
         onStarted()
     }
 
-    private suspend fun changeTimer(name: String? = null, id: Long? = null, ago: Int = 0, todoId: Long? = null) {
-        val change = repo.changeTimer(name, id, ago, todoId) ?: return
+    private suspend fun changeTimer(name: String? = null, id: Long? = null, ago: Int = 0, todoId: Long? = null, tags: String? = null) {
+        val change = repo.changeTimer(name, id, ago, todoId, tags) ?: return
         _undo.value = if (change.before != null) {
             UndoAction("已切换任务") { repo.undoTimer(change) }
         } else null
@@ -402,11 +451,11 @@ class AppViewModel(
 
     val editError = MutableStateFlow<String?>(null)
 
-    fun saveRecord(name: String, edit: SessionEdit, id: Long?, taskId: Long?, openEnd: Long?, finished: () -> Unit) {
+    fun saveRecord(name: String, edit: SessionEdit, id: Long?, taskId: Long?, initial: SessionSpan, finished: () -> Unit) {
         viewModelScope.launch {
             editLock.withLock {
                 try {
-                    if (id == null) repo.addRecord(name, edit, taskId) else repo.editRecord(id, edit, openEnd)
+                    if (id == null) repo.addRecord(name, edit, taskId, initial) else repo.editRecord(id, edit, initial.endTime)
                     reloadTaskSessions()
                     finished()
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -423,12 +472,14 @@ class AppViewModel(
         }
     }
 
-    fun updateAppearance(task: Task, pin: Boolean, category: String, symbol: String, color: Int, goal: Int, tags: String = task.tags) =
-        write("无法更新任务") { repo.updateAppearance(task.id, pin, category, tags, symbol, color, goal) }
+    fun updateAppearance(task: Task, pin: Boolean, category: String, symbol: String, color: Int, goal: Int) =
+        write("无法更新任务") { repo.updateAppearance(task.id, pin, category, symbol, color, goal) }
 
     fun wallTime(millis: Long) = repo.wallTime(millis)
     fun preview(edit: SessionEdit, start: Long?, end: Long?) = repo.preview(edit, start, end)
     fun dayStart(date: LocalDate) = repo.startOfDay(date)
+    fun recordsOn(date: LocalDate) = repo.observeRecords(date, date.plusDays(1))
+    fun updateTags(task: Task, tags: String) = write("无法更新标签") { repo.updateTags(task.id, tags) }
 
     // ---------- managing tasks ----------
 

@@ -11,7 +11,9 @@ class Preferences(context: Context) {
     private val store = context.getSharedPreferences("timetrack_settings", Context.MODE_PRIVATE)
     private val _theme = MutableStateFlow(store.getString("theme", "system") ?: "system")
     val theme = _theme.asStateFlow()
-    private val _reminder = MutableStateFlow(store.getInt("reminderHours", 8))
+    private val _reminder = MutableStateFlow(
+        store.getInt("reminderMinutes", if (store.getInt("reminderHours", 8) == 0) 0 else 60),
+    )
     val reminder = _reminder.asStateFlow()
     private val _lastBackup = MutableStateFlow(store.getLong("lastBackup", 0))
     val lastBackup = _lastBackup.asStateFlow()
@@ -33,7 +35,7 @@ class Preferences(context: Context) {
     }
 
     fun setReminder(value: Int) {
-        store.edit().putInt("reminderHours", value).apply()
+        store.edit().putInt("reminderMinutes", value).apply()
         _reminder.value = value
     }
 

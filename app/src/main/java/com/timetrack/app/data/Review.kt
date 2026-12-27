@@ -19,6 +19,8 @@ data class ReviewData(
     val records: List<SessionWithTask>,
     val days: List<Pair<LocalDate, Long>>,
     val categories: List<Pair<String, Long>>,
+    val tagKey: String? = null,
+    val allRecords: List<SessionWithTask> = records,
 )
 
 fun reviewWindow(mode: StatsMode, date: LocalDate, today: LocalDate, custom: DateSpan?): ReviewWindow {
@@ -39,6 +41,23 @@ data class TimelineEntry(val start: Long, val end: Long, val record: SessionWith
 fun timeline(records: List<SessionWithTask>, start: Long, end: Long): List<TimelineEntry> =
     records.sortedBy { it.startTime }.mapNotNull { row ->
         val from = maxOf(start, row.startTime)
-        val to = minOf(end, row.endTime ?: end)
+        val to = minOf(end, row.endAt(end))
         if (to > from) TimelineEntry(from, to, row) else null
     }
+
+internal fun timelineGaps(records: List<SessionWithTask>, start: Long, end: Long): List<SessionSpan> {
+    val minute = 60_000L
+    var cursor = start
+    return buildList {
+        fun addGap(until: Long) {
+            val from = -Math.floorDiv(-cursor, minute) * minute
+            val to = Math.floorDiv(until, minute) * minute
+            if (from < to) add(SessionSpan(from, to))
+        }
+        for (entry in timeline(records, start, end)) {
+            addGap(entry.start)
+            cursor = maxOf(cursor, entry.end)
+        }
+        addGap(end)
+    }
+}

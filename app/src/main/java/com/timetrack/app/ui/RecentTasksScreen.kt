@@ -57,6 +57,7 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
     val counts by vm.frequentDays.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var optionsId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var tagTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     val tap = rememberFirmTap()
     val query = search.trim()
     val visible = remember(tasks) { tasks.filterNot(Task::archived) }
@@ -151,8 +152,13 @@ internal fun RecentTasksScreen(vm: AppViewModel, running: SessionWithTask?, onBa
                 vm.updateAppearance(task, task.pinnedAt == 0L, task.category, task.symbol, task.colorArgb, task.dailyGoalMinutes)
                 optionsId = null
             },
+            onTags = { tagTaskId = task.id; optionsId = null },
             onDismiss = { optionsId = null },
         )
+    }
+    tasks.firstOrNull { it.id == tagTaskId }?.let { task ->
+        TaskTagsDialog(vm, task.tags, onSave = { vm.updateTags(task, it); tagTaskId = null },
+            onDismiss = { tagTaskId = null })
     }
 }
 
@@ -199,6 +205,10 @@ private fun RecentTaskRow(
                     Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (task.tags.isNotBlank()) {
+                    Text(task.tags, style = MaterialTheme.typography.labelMedium, color = colors.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (detail == null && task.dailyGoalMinutes > 0) {
                     LinearProgressIndicator(
                         progress = { (millis.toFloat() / (task.dailyGoalMinutes * 60_000L)).coerceIn(0f, 1f) },
@@ -214,11 +224,11 @@ private fun RecentTaskRow(
 }
 
 @Composable
-private fun TaskStartOptions(task: Task, onStart: (Int) -> Unit, onPin: () -> Unit, onDismiss: () -> Unit) {
+private fun TaskStartOptions(task: Task, onStart: (Int) -> Unit, onPin: () -> Unit, onTags: () -> Unit, onDismiss: () -> Unit) {
     var custom by rememberSaveable(task.id) { mutableStateOf(false) }
     if (custom) {
-        TextInputDialog("回溯开始时间", "几分钟前（1–1440）", "", "开始",
-            onConfirm = { value -> value.toIntOrNull()?.takeIf { it in 1..1440 }?.let(onStart) },
+        TextInputDialog("回溯开始时间", "几分钟前（1–119）", "", "开始",
+            onConfirm = { value -> value.toIntOrNull()?.takeIf { it in 1..119 }?.let(onStart) },
             onDismiss = onDismiss)
     } else {
         AlertDialog(onDismissRequest = onDismiss, title = { Text(task.name) },
@@ -231,6 +241,7 @@ private fun TaskStartOptions(task: Task, onStart: (Int) -> Unit, onPin: () -> Un
                     }
                     TextButton(onClick = { custom = true }) { Text("自定义开始时间") }
                     TextButton(onClick = onPin) { Text(if (task.pinnedAt == 0L) "固定到常用" else "取消固定") }
+                    TextButton(onClick = onTags) { Text("编辑标签") }
                 }
             }, confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
     }

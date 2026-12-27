@@ -35,4 +35,5 @@ data class SessionWithTask(
     val taskColorArgb: Int,
     val todoId: Long? = null,
     val category: String = "",
+    val tags: String = "",
 )

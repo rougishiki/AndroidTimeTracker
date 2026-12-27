@@ -76,6 +76,15 @@ class StatsCalculatorTest {
     }
 
     @Test
+    fun `an overdue running session counts at most two hours across midnight`() {
+        val midnight = 1_700_000_000_000L
+        val rows = listOf(session(start = midnight - 30 * minute, end = null))
+        val now = midnight + 2 * day
+        assertEquals(30 * minute, StatsCalculator.aggregate(rows, midnight - day, midnight, now).single().millis)
+        assertEquals(90 * minute, StatsCalculator.aggregate(rows, midnight, midnight + day, now).single().millis)
+        assertTrue(StatsCalculator.aggregate(rows, midnight + day, midnight + 2 * day, now).isEmpty())
+    }
+    @Test
     fun `clips a session that starts before the window`() {
         val base = 1_700_000_000_000L
         val slices = StatsCalculator.aggregate(

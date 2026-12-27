@@ -45,6 +45,7 @@ import com.timetrack.app.TimerWidget
 import com.timetrack.app.TimeTrackApp
 import com.timetrack.app.data.SessionWithTask
 import com.timetrack.app.data.StatsMode
+import com.timetrack.app.data.endAt
 import com.timetrack.app.service.TimerService
 import com.timetrack.app.util.Fmt
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +56,8 @@ internal enum class Page(val label: String) {
     TIMER("计时"),
     RECENT("最近任务"),
     TODO("待办"),
+    TAGS("标签管理"),
+    IDEAS("长期想法"),
     REVIEW("回顾"),
     SETTINGS("设置与备份"),
     BACKUP("备份与恢复"),
@@ -75,6 +78,7 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
     var page by rememberSaveable { mutableStateOf(Page.TIMER) }
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var draftTags by rememberSaveable { mutableStateOf<String?>(null) }
     var adjustId by rememberSaveable { mutableStateOf<Long?>(null) }
     var reviewTodos by rememberSaveable { mutableStateOf(false) }
     var reviewFromHome by rememberSaveable { mutableStateOf(false) }
@@ -94,6 +98,7 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
     fun closeCapture() {
         sheet = null
         draft = ""
+        draftTags = null
         vm.clearCaptureResult()
     }
 
@@ -207,7 +212,9 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
                             if (page == Page.RECENT) page = Page.TIMER
                         })
                         Page.TODO -> TodoScreen(todoVm, vm, running, ::backToMenu)
-                        Page.REVIEW -> StatsScreen(vm, reviewTodos, { reviewTodos = it }, ::backToMenu)
+                        Page.TAGS -> TagsScreen(vm, ::backToMenu)
+                        Page.IDEAS -> IdeasScreen(vm, ::backToMenu)
+                        Page.REVIEW -> StatsScreen(vm, todoVm, reviewTodos, { reviewTodos = it }, ::backToMenu)
                         Page.SETTINGS -> SettingsScreen(
                             vm, app.preferences, onBack = ::backToMenu, openBackup = { page = Page.BACKUP },
                         )
@@ -226,9 +233,12 @@ internal fun AppRoot(openRequests: StateFlow<OpenRequest?>, consumeOpen: (OpenRe
     when (sheet) {
         Sheet.CAPTURE -> {
             val tap = rememberFirmTap()
-            CaptureSheet(draft, running?.taskName, capture,
+            val tasks by vm.allTasks.collectAsStateWithLifecycle()
+            val existingTags = tasks.firstOrNull { it.name.equals(draft.trim(), ignoreCase = true) }?.tags.orEmpty()
+            CaptureSheet(vm, draft, draftTags ?: existingTags, running?.taskName, capture,
                 onEdit = { draft = it; vm.clearCaptureResult() },
-                onStart = { tap(); vm.submitCapture(draft) },
+                onEditTags = { draftTags = it },
+                onStart = { tap(); vm.submitCapture(draft, draftTags) },
                 onClose = ::closeCapture,
             )
         }
@@ -258,7 +268,7 @@ private fun RunningShortcut(vm: AppViewModel, running: SessionWithTask, onClick:
             Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
             Text(running.taskName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium)
-            Text(Fmt.clock((now - running.startTime).coerceAtLeast(0L)), style = MaterialTheme.typography.labelLarge)
+            Text(Fmt.clock(running.endAt(now) - running.startTime), style = MaterialTheme.typography.labelLarge)
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "返回当前计时", Modifier.size(20.dp))
         }
     }

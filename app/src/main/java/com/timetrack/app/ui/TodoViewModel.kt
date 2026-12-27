@@ -75,18 +75,21 @@ class TodoViewModel(private val repo: TodoRepository) : ViewModel() {
     }
 
     fun add(scope: TodoScope, rawTitle: String) {
+        addOn(scope, repo.today(), rawTitle)
+    }
+
+    fun addOn(scope: TodoScope, date: LocalDate, rawTitle: String) {
         val title = rawTitle.trim()
         if (title.isEmpty()) return
-        val key = TodoPeriod.key(scope, repo.today())
         viewModelScope.launch {
-            runCatching { repo.add(scope, key, title) }
+            runCatching { repo.addOn(scope, date, title) }
                 .onFailure { _message.value = "添加失败：${it.message ?: "未知错误"}" }
         }
     }
 
-    fun toggle(todo: Todo) {
+    fun toggle(todo: Todo, fromReview: Boolean = false) {
         viewModelScope.launch {
-            runCatching { repo.toggle(todo.id) }
+            runCatching { repo.toggle(todo.id, fromReview) }
                 .onSuccess { if (it == null) _message.value = "这条待办已不存在" }
                 .onFailure { _message.value = "操作失败：${it.message ?: "未知错误"}" }
         }

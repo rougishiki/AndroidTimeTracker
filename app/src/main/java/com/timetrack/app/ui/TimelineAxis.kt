@@ -1,6 +1,7 @@
 package com.timetrack.app.ui
 
 import com.timetrack.app.data.TimelineEntry
+import com.timetrack.app.data.SessionTimes
 
 internal data class TimelineTick(val time: Long, val showSeconds: Boolean, val running: Boolean)
 
@@ -23,7 +24,9 @@ internal fun timelineAxis(entries: List<TimelineEntry>, dayEnd: Long): TimelineA
 
     val times = entries.flatMap { listOf(tickTime(it.start), tickTime(it.end)) }.distinct().sorted()
     val indexByTime = times.withIndex().associate { it.value to it.index }
-    val runningEnds = entries.filter { it.record.endTime == null && it.end < dayEnd }.map { tickTime(it.end) }.toSet()
+    val runningEnds = entries.filter {
+        it.record.endTime == null && it.end < minOf(dayEnd, it.record.startTime + SessionTimes.MAX_TIMER_MILLIS)
+    }.map { tickTime(it.end) }.toSet()
     val ticks = times.map { time ->
         TimelineTick(time, showSeconds = minute(time) in preciseMinutes, running = time == times.last() && time in runningEnds)
     }

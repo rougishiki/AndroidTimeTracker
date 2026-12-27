@@ -10,27 +10,42 @@ data class BackupData(
     val todos: List<Todo>,
     val savedAt: Long,
     val complete: Boolean = true,
+    val ideas: List<Idea>? = null,
+    val tagNames: List<String>? = null,
 )
 
-data class RestoreResult(val tasks: Int, val sessions: Int, val todos: Int)
+data class RestoreResult(val tasks: Int, val sessions: Int, val todos: Int, val ideas: Int = 0)
 
 class BackupRepository(private val db: TimeTrackDatabase) {
     suspend fun snapshot(): BackupData = db.withTransaction {
-        BackupData(db.dao().getAllTasks(), db.dao().getRawSessions(), db.todoDao().getAll(), System.currentTimeMillis())
+        BackupData(db.dao().getAllTasks(), db.dao().getRawSessions(), db.todoDao().getAll(),
+            System.currentTimeMillis(), ideas = db.ideaDao().getAll(), tagNames = db.tagDao().getAll().map(ActivityTag::name))
     }
 
     suspend fun restore(data: BackupData, replace: Boolean): RestoreResult = db.withTransaction {
         val tracker = db.dao()
         val checklist = db.todoDao()
+        val ideas = db.ideaDao()
+        val tags = db.tagDao()
         if (replace) {
             require(data.complete) { "此文件只包含导出的记录，请选择合并" }
+            if (data.tagNames != null) tags.deleteAll()
+        }
+        val tagCatalog = tags.register(data.tagNames.orEmpty() + data.tasks.flatMap { TagNames.parse(it.tags) })
+        fun canonicalTags(raw: String): String =
+            TagNames.encode(TagNames.parse(raw).mapNotNull { tagCatalog[TagNames.key(it)] })
+        if (replace) {
             tracker.deleteAllSessions()
             checklist.deleteAll()
             tracker.deleteAllTasks()
-            data.tasks.forEach { tracker.insertTask(it) }
+            data.tasks.forEach { tracker.insertTask(it.copy(tags = canonicalTags(it.tags))) }
             data.todos.forEach { checklist.insert(it) }
             data.sessions.forEach { tracker.insertSession(it) }
-            return@withTransaction RestoreResult(data.tasks.size, data.sessions.size, data.todos.size)
+            data.ideas?.let { rows ->
+                ideas.deleteAll()
+                rows.forEach { ideas.insert(it) }
+            }
+            return@withTransaction RestoreResult(data.tasks.size, data.sessions.size, data.todos.size, data.ideas.orEmpty().size)
         }
 
         var newTasks = 0
@@ -40,7 +55,14 @@ class BackupRepository(private val db: TimeTrackDatabase) {
         val taskIds = mutableMapOf<Long, Long>()
         for (task in data.tasks) {
             val existing = tracker.findTaskByName(task.name)
-            taskIds[task.id] = existing?.id ?: tracker.insertTask(task.copy(id = 0)).also { newTasks++ }
+            if (existing != null) {
+                val mergedTags = canonicalTags(listOf(existing.tags, task.tags).joinToString(", "))
+                if (mergedTags != existing.tags) tracker.setTags(existing.id, mergedTags)
+                taskIds[task.id] = existing.id
+            } else {
+                taskIds[task.id] = tracker.insertTask(task.copy(id = 0, tags = canonicalTags(task.tags)))
+                newTasks++
+            }
         }
 
         // Multiset matching preserves intentionally repeated rows and makes reimport idempotent.
@@ -69,7 +91,7 @@ class BackupRepository(private val db: TimeTrackDatabase) {
             val task = taskIds.getValue(record.taskId)
             val target = record.copy(
                 id = 0, taskId = task, todoId = record.todoId?.let(todoIds::get),
-                endTime = record.endTime ?: data.savedAt.coerceAtLeast(record.startTime),
+                endTime = record.endTime ?: SessionTimes.timerEnd(record.startTime, data.savedAt),
             )
             if (record.endTime == null && (task to record.startTime) in knownStarts) continue
             val key = target.key()
@@ -82,7 +104,20 @@ class BackupRepository(private val db: TimeTrackDatabase) {
                 newSessions++
             }
         }
-        RestoreResult(newTasks, newSessions, newTodos)
+        var newIdeas = 0
+        if (!data.ideas.isNullOrEmpty()) {
+            val knownIdeas = ideas.getAll().groupingBy { it.copy(id = 0) }.eachCount().toMutableMap()
+            for (idea in data.ideas) {
+                val entry = idea.copy(id = 0)
+                val count = knownIdeas[entry] ?: 0
+                if (count > 0) knownIdeas[entry] = count - 1
+                else {
+                    ideas.insert(entry)
+                    newIdeas++
+                }
+            }
+        }
+        RestoreResult(newTasks, newSessions, newTodos, newIdeas)
     }
 }
 
@@ -114,8 +149,24 @@ object BackupFormat {
                 .put("position", row.position).put("repeatEvery", row.repeatEvery)
                 .put("repeatedFrom", row.repeatedFrom ?: JSONObject.NULL).put("generatedThrough", row.generatedThrough))
         }
-        return JSONObject().put("app", "TimeTrack").put("backupVersion", 2).put("savedAt", data.savedAt)
-            .put("tasks", tasks).put("sessions", sessions).put("todos", todos).toString()
+        val version = when {
+            data.tagNames != null -> 4
+            data.ideas != null -> 3
+            else -> 2
+        }
+        val json = JSONObject().put("app", "TimeTrack")
+            .put("backupVersion", version).put("savedAt", data.savedAt)
+            .put("tasks", tasks).put("sessions", sessions).put("todos", todos)
+        if (version >= 3) {
+            json.put("ideas", JSONArray().apply {
+                data.ideas.orEmpty().forEach { row ->
+                    put(JSONObject().put("id", row.id).put("content", row.content)
+                        .put("createdAt", row.createdAt).put("updatedAt", row.updatedAt))
+                }
+            })
+        }
+        data.tagNames?.let { json.put("tagNames", JSONArray(it)) }
+        return json.toString()
     }
 
     fun decode(content: String): BackupData {
@@ -123,7 +174,7 @@ object BackupFormat {
         require(json.optString("app") == "TimeTrack") { "文件不是 TimeTrack 备份" }
         val version = json.optInt("backupVersion", 0)
         if (version == 0 && json.optInt("schemaVersion") in 1..2) return validate(legacy(json))
-        require(version in 1..2) { "不支持此备份版本" }
+        require(version in 1..4) { "不支持此备份版本" }
         val tasks = json.objects("tasks").map {
             Task(it.getLong("id"), it.getString("name"), it.getInt("color"), it.getLong("createdAt"),
                 it.getLong("lastUsedAt"), it.getBoolean("archived"), it.optLong("pinnedAt"),
@@ -139,7 +190,14 @@ object BackupFormat {
                 it.getString("periodKey"), it.getLong("createdAt"), it.nullableLong("doneAt"),
                 it.optLong("position"), it.optInt("repeatEvery"), it.nullableLong("repeatedFrom"), it.optString("generatedThrough"))
         }
-        return validate(BackupData(tasks, sessions, todos, json.optLong("savedAt", System.currentTimeMillis())))
+        val ideas = if (version >= 3) json.objects("ideas").map {
+            Idea(it.getLong("id"), it.getString("content"), it.getLong("createdAt"), it.getLong("updatedAt"))
+        } else null
+        val tagNames = if (version >= 4) json.getJSONArray("tagNames").let { array ->
+            List(array.length()) { array.getString(it) }
+        } else null
+        return validate(BackupData(tasks, sessions, todos, json.optLong("savedAt", System.currentTimeMillis()),
+            ideas = ideas, tagNames = tagNames))
     }
 
     private fun validate(data: BackupData): BackupData {
@@ -157,6 +215,11 @@ object BackupFormat {
                 TodoPeriod.key(it.scope, TodoPeriod.parse(it.scope, it.periodKey)) == it.periodKey
         }) { "待办数据无效" }
         require(supportedTime(data.savedAt)) { "备份时间无效" }
+        val ideas = data.ideas.orEmpty()
+        require(ideas.map(Idea::id).toSet().size == ideas.size && ideas.all {
+            it.id in 1 until Long.MAX_VALUE && it.content.isNotBlank() && supportedTime(it.createdAt) && supportedTime(it.updatedAt)
+        }) { "长期想法数据无效" }
+        require(data.tagNames.orEmpty().all(TagNames::valid)) { "标签数据无效" }
         return data
     }
 

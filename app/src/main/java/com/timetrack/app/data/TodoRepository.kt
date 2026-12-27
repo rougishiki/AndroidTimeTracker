@@ -68,10 +68,17 @@ class TodoRepository(
      * Un-ticking clears the timestamp rather than keeping a "was done" flag, so
      * a mis-tap leaves no trace in the backup.
      */
-    suspend fun toggle(id: Long): Boolean? = db.withTransaction {
+    suspend fun toggle(id: Long, fromReview: Boolean = false): Boolean? = db.withTransaction {
         val todo = dao.get(id) ?: return@withTransaction null
         if (todo.doneAt == null) {
-            dao.setDoneAt(id, clock())
+            val now = clock()
+            val stamp = if (fromReview) {
+                val start = TodoPeriod.parse(todo.scope, todo.periodKey)
+                val until = if (todo.scope == TodoScope.DAY) start.plusDays(1) else start.plusWeeks(1)
+                val end = until.atStartOfDay(zone).toInstant().toEpochMilli()
+                minOf(now, end - 1)
+            } else now
+            dao.setDoneAt(id, stamp)
             true
         } else {
             dao.setDoneAt(id, null)
@@ -100,12 +107,18 @@ class TodoRepository(
 
     suspend fun reorder(id: Long, direction: Int) = db.withTransaction {
         val row = dao.get(id) ?: return@withTransaction
-        val rows = dao.getPeriod(row.scope, row.periodKey).filter { (it.doneAt == null) == (row.doneAt == null) }.toMutableList()
+        val ordered = dao.getPeriod(row.scope, row.periodKey)
+        val sameStatus = ordered.indices.filter { (ordered[it].doneAt == null) == (row.doneAt == null) }
+        val rows = sameStatus.map(ordered::get).toMutableList()
         val from = rows.indexOfFirst { it.id == id }
         val to = (from + direction).coerceIn(rows.indices)
         if (from != to) {
             rows.add(to, rows.removeAt(from))
-            rows.forEachIndexed { index, item -> dao.update(item.copy(position = index + 1L)) }
+            val updated = ordered.toMutableList()
+            sameStatus.forEachIndexed { index, slot -> updated[slot] = rows[index] }
+            updated.forEachIndexed { index, item ->
+                if (item.position != index + 1L) dao.setPosition(item.id, index + 1L)
+            }
         }
     }
 

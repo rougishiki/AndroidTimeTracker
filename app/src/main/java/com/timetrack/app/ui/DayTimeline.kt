@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.data.ReviewData
+import com.timetrack.app.data.SessionSpan
 import com.timetrack.app.data.SessionWithTask
+import com.timetrack.app.data.endAt
 import com.timetrack.app.data.timeline
+import com.timetrack.app.data.timelineGaps
 import com.timetrack.app.util.Fmt
 import java.time.Instant
 import java.time.LocalDate
@@ -58,31 +63,54 @@ internal fun DayTimeline(vm: AppViewModel, review: ReviewData, day: LocalDate, e
         timelineAxis(timeline(review.records, start, axisEnd), until)
     }
     var editing by remember(day, editable) { mutableStateOf<SessionWithTask?>(null) }
-    var manual by remember(day, editable) { mutableStateOf<Pair<Long, Long>?>(null) }
+    var manual by remember(day, editable) { mutableStateOf<SessionSpan?>(null) }
+    var choosingGap by remember(day, editable) { mutableStateOf(false) }
+    val gaps = remember(review.allRecords, start, end) { timelineGaps(review.allRecords, start, end) }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("时间轴", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         if (editable) {
-            TextButton(enabled = end - start >= 60_000L, onClick = {
-                val last = minOf(System.currentTimeMillis(), until - 60_000L)
-                manual = maxOf(start, last - 30 * 60_000L) to last
+            TextButton(enabled = gaps.isNotEmpty(), onClick = {
+                if (gaps.size == 1) manual = gaps.single() else choosingGap = true
             }) { Text("＋ 补记") }
         }
     }
     if (axis.activities.isEmpty()) {
-        Text("当天还没有计时记录", Modifier.padding(vertical = 6.dp),
+        Text(if (review.tagKey == null) "当天还没有计时记录" else "当天没有匹配该标签的计时记录",
+            Modifier.padding(vertical = 6.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
         CompactTimeline(axis, until, onEdit = if (editable) { record -> editing = record } else null)
     }
+    if (choosingGap) {
+        GapPicker(gaps, until, onChoose = { manual = it; choosingGap = false },
+            onDismiss = { choosingGap = false })
+    }
     manual?.let { (from, through) -> RecordEditor(vm, from, through) { manual = null } }
     editing?.let { record ->
-        val last = remember(record) { record.endTime ?: System.currentTimeMillis() }
+        val last = remember(record.id) { record.endAt(now) }
         RecordEditor(
             vm, record.startTime, last, record = record,
             onDelete = { vm.deleteSession(record.id); editing = null },
         ) { editing = null }
     }
+}
+
+@Composable
+internal fun GapPicker(gaps: List<SessionSpan>, dayEnd: Long, onChoose: (SessionSpan) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择时间轴空档") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                gaps.asReversed().forEach { gap ->
+                    val end = if (gap.endTime == dayEnd) "24:00" else Fmt.timeOfDay(gap.endTime)
+                    TextButton(onClick = { onChoose(gap) }) { Text("${Fmt.timeOfDay(gap.startTime)} – $end") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 private val timeWithSeconds = DateTimeFormatter.ofPattern("HH:mm:ss")

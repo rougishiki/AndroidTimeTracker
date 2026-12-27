@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetState
@@ -46,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.timetrack.app.R
 import com.timetrack.app.data.SessionWithTask
+import com.timetrack.app.data.endAt
 import com.timetrack.app.util.Fmt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -112,6 +115,10 @@ internal fun TimerScreen(
             )
             Text(running?.taskName ?: "计时", style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            running?.tags?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             ClockReadout(vm, running)
             val activeInk = if (running == null) colors.outline else colors.primary
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -166,7 +173,7 @@ internal fun TimerScreen(
 private fun ClockReadout(vm: AppViewModel, running: SessionWithTask?) {
     val elapsed = if (running == null) 0L else {
         val now by vm.now.collectAsStateWithLifecycle()
-        (now - running.startTime).coerceAtLeast(0L)
+        running.endAt(now) - running.startTime
     }
     val label = Fmt.clock(elapsed)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -238,16 +245,20 @@ internal fun TimerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CaptureSheet(
+    vm: AppViewModel,
     draft: String,
+    tags: String,
     activeTask: String?,
     status: CaptureStatus,
     onEdit: (String) -> Unit,
+    onEditTags: (String) -> Unit,
     onStart: () -> Unit,
     onClose: () -> Unit,
 ) {
     val saving = status == CaptureStatus.Saving
     val error = (status as? CaptureStatus.Failed)?.reason
     val enabled = draft.isNotBlank() && !saving && status != CaptureStatus.Started
+    var choosingTags by rememberSaveable { mutableStateOf(false) }
     TimerSheet(if (activeTask == null) "现在做什么？" else "新任务", "关闭任务录入", onClose, !saving) { sheet ->
         val focus = remember { FocusRequester() }
         val windowInfo = LocalWindowInfo.current
@@ -273,12 +284,21 @@ internal fun CaptureSheet(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, capitalization = KeyboardCapitalization.Sentences),
             keyboardActions = KeyboardActions(onGo = { if (enabled) onStart() }),
         )
+        OutlinedButton(onClick = { keyboard?.hide(); choosingTags = true },
+            modifier = Modifier.fillMaxWidth(), enabled = !saving) {
+            Text(if (tags.isBlank()) "选择或新建标签" else "标签 · $tags",
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         else if (activeTask != null) Text("开始后将结束「$activeTask」的计时",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         CapsuleAction(if (saving) "正在开始…" else "开始计时", onClick = onStart, enabled = enabled) {
             Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
         }
+    }
+    if (choosingTags) {
+        TaskTagsDialog(vm, tags, onSave = { onEditTags(it); choosingTags = false },
+            onDismiss = { choosingTags = false })
     }
 }
 
@@ -289,6 +309,8 @@ internal fun MoreSheet(onSelect: (Page) -> Unit, onClose: () -> Unit) {
         listOf(
             Triple(Page.RECENT, "常用任务与继续计时", R.drawable.ic_nav_timer),
             Triple(Page.TODO, "今天与本周", R.drawable.ic_nav_todo),
+            Triple(Page.TAGS, null, R.drawable.ic_nav_tags),
+            Triple(Page.IDEAS, null, R.drawable.ic_nav_ideas),
             Triple(Page.REVIEW, "日、周、月、年统计", R.drawable.ic_nav_stats),
         ).forEachIndexed { index, (page, hint, iconRes) ->
             if (index > 0) HorizontalDivider()
@@ -302,7 +324,8 @@ internal fun MoreSheet(onSelect: (Page) -> Unit, onClose: () -> Unit) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(page.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
